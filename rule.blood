@@ -1,0 +1,903 @@
+namespace umpire
+
+/// A rule's constraint phase.
+@derive(Copy, Eq, Show)
+pub enum Constraint {
+    Enabled
+    Fair
+}
+
+/// Which JSON shape a `requires` rule was written in.
+@derive(Copy, Eq, Show)
+pub enum RequiresForm {
+    Dependency
+    Dependencies
+    When
+}
+
+/// One `requires` dependency: a field name or an expression.
+pub enum RequiresDep {
+    Field { name: str }
+    Expr { expr: Expr }
+}
+
+/// One named `oneOf` branch.
+pub struct NamedFields {
+    pub name: str
+    pub fields: Vec<str>
+}
+
+/// A public `oneOf` branch for programmatic construction.
+pub struct Branch {
+    pub name: str
+    pub fields: Vec<str>
+}
+
+/// One named `eitherOf` branch.
+pub struct NamedRuleBranch {
+    pub name: str
+    pub rules: Vec<Rule>
+}
+
+/// A single availability or fairness rule targeting one or more fields.
+pub enum Rule {
+    Requires { field: str, deps: Vec<RequiresDep>, form: RequiresForm, reason: Option<str> }
+    EnabledWhen { field: str, when: Expr, reason: Option<str> }
+    FairWhen { field: str, when: Expr, reason: Option<str> }
+    DisablesField { source: str, targets: Vec<str>, reason: Option<str> }
+    DisablesWhen { when: Expr, targets: Vec<str>, reason: Option<str> }
+    OneOf { group: str, branches: Vec<NamedFields>, reason: Option<str> }
+    AnyOf { inner: Vec<Rule> }
+    EitherOf { group: str, branches: Vec<NamedRuleBranch> }
+    Check { field: str, op: CheckOp, reason: Option<str> }
+}
+
+/// Per-target rule evaluation. `fair` is tri-state: `None` does not speak to fairness.
+pub struct RuleEvaluation {
+    pub enabled: bool
+    pub fair: Option<bool>
+    pub reason: str
+    pub reasons: Vec<str>
+}
+
+/// The rule kind name.
+pub fn Rule.kind_name(rule: Rule) -> str {
+    match rule {
+        .Requires { .. } => "requires",
+        .EnabledWhen { .. } => "enabledWhen",
+        .FairWhen { .. } => "fairWhen",
+        .DisablesField { .. } | .DisablesWhen { .. } => "disables",
+        .OneOf { .. } => "oneOf",
+        .AnyOf { .. } => "anyOf",
+        .EitherOf { .. } => "eitherOf",
+        .Check { .. } => "check",
+    }
+}
+
+/// The constraint phase that determines whether a rule runs in the gate or fair pass.
+pub fn Rule.constraint(rule: Rule) -> Constraint {
+    match rule {
+        .FairWhen { .. } | .Check { .. } => .Fair,
+        .AnyOf { inner } => if inner.len() > 0 { inner[0].constraint() } else { .Enabled },
+        .EitherOf { branches, .. } => {
+            if branches.len() > 0 && branches[0].rules.len() > 0 {
+                branches[0].rules[0].constraint()
+            } else {
+                .Enabled
+            }
+        },
+        .Requires { .. }
+        | .EnabledWhen { .. }
+        | .DisablesField { .. }
+        | .DisablesWhen { .. }
+        | .OneOf { .. } => .Enabled,
+    }
+}
+
+/// The fields this rule gates.
+pub fn Rule.targets(rule: Rule) -> Vec<str> {
+    match rule {
+        .Requires { field, .. }
+        | .EnabledWhen { field, .. }
+        | .FairWhen { field, .. }
+        | .Check { field, .. } => {
+            let out: Vec<str> = Vec.new()
+            out.push(field.clone())
+            out
+        },
+        .DisablesField { targets, .. } | .DisablesWhen { targets, .. } => targets.clone(),
+        .OneOf { branches, .. } => {
+            let out: Vec<str> = Vec.new()
+            for i in 0..branches.len() {
+                for j in 0..branches[i].fields.len() {
+                    let f = branches[i].fields[j].clone()
+                    if !out.contains(f.clone()) {
+                        out.push(f)
+                    }
+                }
+            }
+            out
+        },
+        .AnyOf { inner } => {
+            if inner.len() > 0 { inner[0].targets() } else { Vec.new() }
+        },
+        .EitherOf { branches, .. } => {
+            if branches.len() > 0 && branches[0].rules.len() > 0 {
+                branches[0].rules[0].targets()
+            } else {
+                Vec.new()
+            }
+        },
+    }
+}
+
+/// Splits a rule's source fields into ordering edges and informational edges.
+pub fn Rule.graph_sources(rule: Rule) -> (Vec<str>, Vec<str>) {
+    match rule {
+        .Requires { deps, .. } => (dep_sources(deps), Vec.new()),
+        .EnabledWhen { when, .. } | .FairWhen { when, .. } => {
+            let info: Vec<str> = Vec.new()
+            match when.check_field() {
+                .Some(f) => info.push(f),
+                .None => (),
+            }
+            (Vec.new(), info)
+        },
+        .DisablesField { source, .. } => {
+            let ordering: Vec<str> = Vec.new()
+            ordering.push(source.clone())
+            (ordering, Vec.new())
+        },
+        .DisablesWhen { when, .. } => {
+            let ordering: Vec<str> = Vec.new()
+            match when.check_field() {
+                .Some(f) => ordering.push(f),
+                .None => (),
+            }
+            (ordering, Vec.new())
+        },
+        .OneOf { branches, .. } => (one_of_targets(branches), Vec.new()),
+        .AnyOf { inner } => aggregate_graph_sources(inner),
+        .EitherOf { branches, .. } => {
+            let all: Vec<Rule> = Vec.new()
+            for i in 0..branches.len() {
+                for j in 0..branches[i].rules.len() {
+                    all.push(branches[i].rules[j].clone())
+                }
+            }
+            aggregate_graph_sources(all)
+        },
+        .Check { field, .. } => {
+            let info: Vec<str> = Vec.new()
+            info.push(field.clone())
+            (Vec.new(), info)
+        },
+    }
+}
+
+priv fn one_of_targets(branches: Vec<NamedFields>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..branches.len() {
+        for j in 0..branches[i].fields.len() {
+            let f = branches[i].fields[j].clone()
+            if !out.contains(f.clone()) {
+                out.push(f)
+            }
+        }
+    }
+    out
+}
+
+priv fn dep_sources(deps: Vec<RequiresDep>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..deps.len() {
+        match deps[i] {
+            .Field { name } => out.push(name.clone()),
+            .Expr { expr } => match expr.check_field() {
+                .Some(f) => out.push(f),
+                .None => (),
+            },
+        }
+    }
+    out
+}
+
+priv fn aggregate_graph_sources(rules: Vec<Rule>) -> (Vec<str>, Vec<str>) {
+    let ordering: Vec<str> = Vec.new()
+    for i in 0..rules.len() {
+        let (o, _) = rules[i].graph_sources()
+        for j in 0..o.len() {
+            if !ordering.contains(o[j].clone()) {
+                ordering.push(o[j].clone())
+            }
+        }
+    }
+    ordering.sort()
+    let informational: Vec<str> = Vec.new()
+    for i in 0..rules.len() {
+        let (_, info) = rules[i].graph_sources()
+        for j in 0..info.len() {
+            if !ordering.contains(info[j].clone()) {
+                informational.push(info[j].clone())
+            }
+        }
+    }
+    (ordering, informational)
+}
+
+/// Serializes a rule back to its JSON shape.
+pub fn Rule.to_value(rule: Rule) -> std.json.Value {
+    let entries: Vec<(str, std.json.Value)> = Vec.new()
+    match rule.clone() {
+        .Requires { field, deps, form, reason } => {
+            entries.push(("type", .Str { value: "requires" }))
+            entries.push(("field", .Str { value: field.clone() }))
+            match form {
+                .Dependency => {
+                    if deps.len() > 0 {
+                        match deps[0] {
+                            .Field { name } => {
+                                entries.push(("dependency", .Str { value: name.clone() }))
+                            },
+                            .Expr { expr } => {
+                                entries.push(("when", expr.to_value()))
+                            },
+                        }
+                    }
+                },
+                .Dependencies => {
+                    let list: Vec<std.json.Value> = Vec.with_capacity(deps.len())
+                    for i in 0..deps.len() {
+                        match deps[i] {
+                            .Field { name } => list.push(.Str { value: name.clone() }),
+                            .Expr { expr } => list.push(expr.to_value()),
+                        }
+                    }
+                    entries.push(("dependencies", make_list(list)))
+                },
+                .When => {
+                    if deps.len() > 0 {
+                        match deps[0] {
+                            .Expr { expr } => {
+                                entries.push(("when", expr.to_value()))
+                            },
+                            .Field { name } => {
+                                entries.push(("when", .Str { value: name.clone() }))
+                            },
+                        }
+                    }
+                },
+            }
+            push_reason(mut entries, reason)
+        },
+        .EnabledWhen { field, when, reason } => {
+            entries.push(("type", .Str { value: "enabledWhen" }))
+            entries.push(("field", .Str { value: field.clone() }))
+            entries.push(("when", when.to_value()))
+            push_reason(mut entries, reason)
+        },
+        .FairWhen { field, when, reason } => {
+            entries.push(("type", .Str { value: "fairWhen" }))
+            entries.push(("field", .Str { value: field.clone() }))
+            entries.push(("when", when.to_value()))
+            push_reason(mut entries, reason)
+        },
+        .DisablesField { source, targets, reason } => {
+            entries.push(("type", .Str { value: "disables" }))
+            entries.push(("source", .Str { value: source.clone() }))
+            entries.push(("targets", str_list(targets)))
+            push_reason(mut entries, reason)
+        },
+        .DisablesWhen { when, targets, reason } => {
+            entries.push(("type", .Str { value: "disables" }))
+            entries.push(("when", when.to_value()))
+            entries.push(("targets", str_list(targets)))
+            push_reason(mut entries, reason)
+        },
+        .OneOf { group, branches, .. } => {
+            entries.push(("type", .Str { value: "oneOf" }))
+            entries.push(("group", .Str { value: group.clone() }))
+            let branch_entries: Vec<(str, std.json.Value)> = Vec.new()
+            for i in 0..branches.len() {
+                branch_entries.push((
+                    branches[i].name.clone(),
+                    str_list(branches[i].fields),
+                ))
+            }
+            entries.push(("branches", make_object(branch_entries)))
+        },
+        .AnyOf { inner } => {
+            entries.push(("type", .Str { value: "anyOf" }))
+            let list: Vec<std.json.Value> = Vec.with_capacity(inner.len())
+            for i in 0..inner.len() {
+                list.push(inner[i].to_value())
+            }
+            entries.push(("rules", make_list(list)))
+        },
+        .EitherOf { group, branches } => {
+            entries.push(("type", .Str { value: "eitherOf" }))
+            entries.push(("group", .Str { value: group.clone() }))
+            let branch_entries: Vec<(str, std.json.Value)> = Vec.new()
+            for i in 0..branches.len() {
+                let rule_values: Vec<std.json.Value> = Vec.with_capacity(branches[i].rules.len())
+                for j in 0..branches[i].rules.len() {
+                    rule_values.push(branches[i].rules[j].to_value())
+                }
+                branch_entries.push((branches[i].name.clone(), make_list(rule_values)))
+            }
+            entries.push(("branches", make_object(branch_entries)))
+        },
+        .Check { field, op, reason } => {
+            entries.push(("type", .Str { value: "check" }))
+            entries.push(("field", .Str { value: field.clone() }))
+            let members = op.to_members()
+            for i in 0..members.len() {
+                entries.push(members[i].clone())
+            }
+            push_reason(mut entries, reason)
+        },
+    }
+    make_object(entries)
+}
+
+priv fn push_reason(mut entries: Vec<(str, std.json.Value)>, reason: Option<str>) {
+    match reason {
+        .Some(r) => entries.push(("reason", .Str { value: r.clone() })),
+        .None => (),
+    }
+}
+
+pub fn str_list(items: Vec<str>) -> std.json.Value {
+    let out: Vec<std.json.Value> = Vec.with_capacity(items.len())
+    for i in 0..items.len() {
+        out.push(.Str { value: items[i].clone() })
+    }
+    make_list(out)
+}
+
+// Programmatic constructors ------------------------------------------------
+
+priv fn opt_reason(reason: str) -> Option<str> {
+    if reason == "" { .None } else { .Some(reason.clone()) }
+}
+
+/// Gates a field on an expression.
+pub fn enabled_when(field: str, when: Expr, reason: str) -> Rule {
+    Rule.EnabledWhen { field: field.clone(), when: when.clone(), reason: opt_reason(reason) }
+}
+
+/// Marks a field unfair when an expression fails.
+pub fn fair_when(field: str, when: Expr, reason: str) -> Rule {
+    Rule.FairWhen { field: field.clone(), when: when.clone(), reason: opt_reason(reason) }
+}
+
+/// Makes a field require another field's satisfied, enabled, fair value.
+pub fn requires_dependency(field: str, dependency: str, reason: str) -> Rule {
+    let deps: Vec<RequiresDep> = Vec.new()
+    deps.push(.Field { name: dependency.clone() })
+    Rule.Requires {
+        field: field.clone(),
+        deps,
+        form: .Dependency,
+        reason: opt_reason(reason),
+    }
+}
+
+/// Makes a field require an expression.
+pub fn requires_predicate(field: str, when: Expr, reason: str) -> Rule {
+    let deps: Vec<RequiresDep> = Vec.new()
+    deps.push(.Expr { expr: when.clone() })
+    Rule.Requires {
+        field: field.clone(),
+        deps,
+        form: .When,
+        reason: opt_reason(reason),
+    }
+}
+
+/// Disables targets while a source field holds a satisfied value.
+pub fn disables_field(source: str, targets: Vec<str>, reason: str) -> Rule {
+    Rule.DisablesField {
+        source: source.clone(),
+        targets: targets.clone(),
+        reason: opt_reason(reason),
+    }
+}
+
+/// Disables targets while an expression holds.
+pub fn disables_when(when: Expr, targets: Vec<str>, reason: str) -> Rule {
+    Rule.DisablesWhen {
+        when: when.clone(),
+        targets: targets.clone(),
+        reason: opt_reason(reason),
+    }
+}
+
+/// Allows only one named branch of fields to be enabled at a time.
+pub fn one_of(group: str, branches: Vec<Branch>, reason: str) -> Rule {
+    let named: Vec<NamedFields> = Vec.with_capacity(branches.len())
+    let seen: Vec<str> = Vec.new()
+    for i in 0..branches.len() {
+        let b = branches[i].clone()
+        for j in 0..b.fields.len() {
+            let f = b.fields[j].clone()
+            assert !seen.contains(f.clone())
+            seen.push(f)
+        }
+        named.push(NamedFields { name: b.name.clone(), fields: b.fields.clone() })
+    }
+    Rule.OneOf { group: group.clone(), branches: named, reason: opt_reason(reason) }
+}
+
+/// Passes when any inner rule passes.
+pub fn any_of(rules: Vec<Rule>) -> Rule {
+    assert rules.len() > 0
+    let first = rules[0].clone()
+    let constraint = first.constraint()
+    let targets = first.targets()
+    for i in 1..rules.len() {
+        let r = rules[i].clone()
+        assert r.constraint() == constraint
+        assert same_targets(r.targets(), targets)
+    }
+    Rule.AnyOf { inner: rules.clone() }
+}
+
+/// Passes when any branch's ANDed rules all pass.
+pub fn either_of(group: str, branches: Vec<NamedRuleBranch>) -> Rule {
+    assert branches.len() > 0
+    assert branches[0].rules.len() > 0
+    let expected_cons = branches[0].rules[0].constraint()
+    let expected_targets = branches[0].rules[0].targets()
+    for i in 0..branches.len() {
+        assert branches[i].rules.len() > 0
+        for j in 0..branches[i].rules.len() {
+            let r = branches[i].rules[j].clone()
+            assert r.constraint() == expected_cons
+            assert same_targets(r.targets(), expected_targets)
+        }
+    }
+    Rule.EitherOf { group: group.clone(), branches: branches.clone() }
+}
+
+/// Builds a field-bound named check rule.
+pub fn check_rule(field: str, op: CheckOp, reason: str) -> Rule {
+    Rule.Check { field: field.clone(), op: op.clone(), reason: opt_reason(reason) }
+}
+
+priv fn same_targets(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let sa: Vec<str> = Vec.new()
+    for i in 0..a.len() {
+        if !sa.contains(a[i].clone()) {
+            sa.push(a[i].clone())
+        }
+    }
+    for i in 0..b.len() {
+        if !sa.contains(b[i].clone()) {
+            return false
+        }
+    }
+    true
+}
+
+// Evaluation ---------------------------------------------------------------
+
+priv fn rule_pass() -> RuleEvaluation {
+    RuleEvaluation { enabled: true, fair: .None, reason: "", reasons: Vec.new() }
+}
+
+priv fn fair_pass() -> RuleEvaluation {
+    RuleEvaluation { enabled: true, fair: .Some(true), reason: "", reasons: Vec.new() }
+}
+
+priv fn fair_fail(reason: str) -> RuleEvaluation {
+    let reasons: Vec<str> = Vec.new()
+    reasons.push(reason.clone())
+    RuleEvaluation { enabled: true, fair: .Some(false), reason: reason.clone(), reasons }
+}
+
+priv fn resolve_reason(reason: Option<str>, fallback: str) -> str {
+    match reason {
+        .Some(r) => r.clone(),
+        .None => fallback,
+    }
+}
+
+priv fn resolve_check_reason(reason: Option<str>, op: CheckOp) -> str {
+    let custom: str = match reason {
+        .Some(r) => r.clone(),
+        .None => "",
+    }
+    if custom != "" {
+        return custom
+    }
+    let op_reason: str = op.reason()
+    if op_reason != "" {
+        op_reason
+    } else {
+        "Invalid value"
+    }
+}
+
+priv fn evaluate_rule(
+    rule: Rule,
+    field: str,
+    fields: std.OrderedMap<str, FieldDef>,
+    values: std.OrderedMap<str, std.json.Value>,
+    conditions: std.OrderedMap<str, std.json.Value>,
+    prev: Option<std.OrderedMap<str, std.json.Value>>,
+    availability: std.OrderedMap<str, FieldAvailability>,
+) -> RuleEvaluation fails { Error } {
+    match rule {
+        .Requires { deps, reason, .. } => eval_requires(
+            deps, reason, fields, values, conditions, availability,
+        )?,
+        .EnabledWhen { when, reason, .. } => {
+            let passed: bool = when.eval(values, conditions)?
+            if passed {
+                rule_pass()
+            } else {
+                RuleEvaluation {
+                    enabled: false,
+                    fair: .None,
+                    reason: resolve_reason(reason, "condition not met"),
+                    reasons: Vec.new(),
+                }
+            }
+        },
+        .FairWhen { when, reason, .. } => {
+            let fv: std.json.Value = lookup_value(values, field)
+            let def: FieldDef = fields.get_cloned(field) ?? FieldDef.new()
+            if !is_satisfied(fv, def) {
+                return fair_pass()
+            }
+            let passed: bool = when.eval(values, conditions)?
+            if passed {
+                fair_pass()
+            } else {
+                fair_fail(resolve_reason(reason, "selection is no longer valid"))
+            }
+        },
+        .DisablesField { source, reason, .. } => {
+            let def: FieldDef = fields.get_cloned(source) ?? FieldDef.new()
+            let active: bool = is_satisfied(lookup_value(values, source), def)
+            if !active {
+                rule_pass()
+            } else {
+                RuleEvaluation {
+                    enabled: false,
+                    fair: .None,
+                    reason: resolve_reason(reason, "overridden by ${source}"),
+                    reasons: Vec.new(),
+                }
+            }
+        },
+        .DisablesWhen { when, reason, .. } => {
+            let active: bool = when.eval(values, conditions)?
+            if !active {
+                rule_pass()
+            } else {
+                RuleEvaluation {
+                    enabled: false,
+                    fair: .None,
+                    reason: resolve_reason(reason, "overridden by condition"),
+                    reasons: Vec.new(),
+                }
+            }
+        },
+        .OneOf { branches, reason, .. } => {
+            eval_one_of_field(branches, reason, field, fields, values, prev)
+        },
+        .AnyOf { inner } => {
+            let cons: Constraint = if inner.len() > 0 {
+                inner[0].constraint()
+            } else {
+                .Enabled
+            }
+            eval_any_of(inner, cons, field, fields, values, conditions, prev, availability)?
+        },
+        .EitherOf { branches, .. } => {
+            let cons: Constraint = if branches.len() > 0 && branches[0].rules.len() > 0 {
+                branches[0].rules[0].constraint()
+            } else {
+                .Enabled
+            }
+            eval_either_of(
+                branches, cons, field, fields, values, conditions, prev, availability,
+            )?
+        },
+        .Check { op, reason, .. } => {
+            let fv: std.json.Value = lookup_value(values, field)
+            let def: FieldDef = fields.get_cloned(field) ?? FieldDef.new()
+            if !is_satisfied(fv, def) {
+                return fair_pass()
+            }
+            if op.validate(fv) {
+                fair_pass()
+            } else {
+                fair_fail(resolve_check_reason(reason, op))
+            }
+        },
+    }
+}
+
+priv fn eval_requires(
+    deps: Vec<RequiresDep>,
+    reason: Option<str>,
+    fields: std.OrderedMap<str, FieldDef>,
+    values: std.OrderedMap<str, std.json.Value>,
+    conditions: std.OrderedMap<str, std.json.Value>,
+    availability: std.OrderedMap<str, FieldAvailability>,
+) -> RuleEvaluation fails { Error } {
+    let first_reason: str = ""
+    let reasons: Vec<str> = Vec.new()
+    for i in 0..deps.len() {
+        match deps[i] {
+            .Field { name } => {
+                let dep_name: str = name.clone()
+                let def: FieldDef = fields.get_cloned(dep_name) ?? FieldDef.new()
+                let dep_satisfied: bool = is_satisfied(lookup_value(values, dep_name), def)
+                let dep_enabled = true
+                let dep_fair = true
+                match availability.get_view(dep_name) {
+                    .Some(av) => {
+                        dep_enabled = av.enabled
+                        dep_fair = av.fair
+                    },
+                    .None => (),
+                }
+                let satisfied: bool = dep_satisfied && dep_enabled && dep_fair
+                if !satisfied {
+                    let resolved: str = resolve_reason(reason, "requires ${dep_name}")
+                    if first_reason == "" {
+                        first_reason = resolved.clone()
+                    }
+                    reasons.push(resolved)
+                }
+            },
+            .Expr { expr } => {
+                let satisfied: bool = expr.eval(values, conditions)?
+                if !satisfied {
+                    let resolved: str = resolve_reason(reason, "required condition not met")
+                    if first_reason == "" {
+                        first_reason = resolved.clone()
+                    }
+                    reasons.push(resolved)
+                }
+            },
+        }
+    }
+    if reasons.len() == 0 {
+        rule_pass()
+    } else {
+        RuleEvaluation { enabled: false, fair: .None, reason: first_reason, reasons }
+    }
+}
+
+priv fn eval_one_of_field(
+    branches: Vec<NamedFields>,
+    rule_reason: Option<str>,
+    field: str,
+    fields: std.OrderedMap<str, FieldDef>,
+    values: std.OrderedMap<str, std.json.Value>,
+    prev: Option<std.OrderedMap<str, std.json.Value>>,
+) -> RuleEvaluation {
+    let satisfied_branches: Vec<str> = Vec.new()
+    for i in 0..branches.len() {
+        let b_name: str = branches[i].name.clone()
+        let b_fields: Vec<str> = branches[i].fields.clone()
+        let sat: bool = for j in 0..b_fields.len() {
+            let fname: str = b_fields[j].clone()
+            let def: FieldDef = fields.get_cloned(fname) ?? FieldDef.new()
+            if is_satisfied(lookup_value(values, fname), def) {
+                break true
+            }
+        } else {
+            false
+        }
+        if sat {
+            satisfied_branches.push(b_name)
+        }
+    }
+
+    let active: str = if satisfied_branches.len() == 0 {
+        ""
+    } else if satisfied_branches.len() == 1 {
+        satisfied_branches[0].clone()
+    } else {
+        let chosen: str = ""
+        match prev {
+            .Some(pm) => {
+                let prev_sat: Vec<str> = Vec.new()
+                for i in 0..branches.len() {
+                    let b_name: str = branches[i].name.clone()
+                    let b_fields: Vec<str> = branches[i].fields.clone()
+                    let psat: bool = for j in 0..b_fields.len() {
+                        let fname: str = b_fields[j].clone()
+                        let def: FieldDef = fields.get_cloned(fname) ?? FieldDef.new()
+                        if is_satisfied(lookup_value(pm, fname), def) {
+                            break true
+                        }
+                    } else {
+                        false
+                    }
+                    if psat {
+                        prev_sat.push(b_name)
+                    }
+                }
+                let newly: Vec<str> = Vec.new()
+                for i in 0..satisfied_branches.len() {
+                    let b_name: str = satisfied_branches[i].clone()
+                    if !prev_sat.contains(b_name.clone()) {
+                        newly.push(b_name)
+                    }
+                }
+                if newly.len() == 1 {
+                    chosen = newly[0].clone()
+                }
+            },
+            .None => (),
+        }
+        if chosen == "" { satisfied_branches[0].clone() } else { chosen }
+    }
+
+    if active == "" {
+        return rule_pass()
+    }
+
+    let in_active = false
+    for i in 0..branches.len() {
+        if branches[i].name == active {
+            for j in 0..branches[i].fields.len() {
+                if branches[i].fields[j] == field {
+                    in_active = true
+                }
+            }
+        }
+    }
+    if in_active {
+        rule_pass()
+    } else {
+        RuleEvaluation {
+            enabled: false,
+            fair: .None,
+            reason: resolve_reason(rule_reason, "conflicts with ${active} strategy"),
+            reasons: Vec.new(),
+        }
+    }
+}
+
+priv fn composite_passed(cons: Constraint, res: RuleEvaluation) -> bool {
+    match cons {
+        .Fair => match res.fair {
+            .None => true,
+            .Some(b) => b,
+        },
+        .Enabled => res.enabled,
+    }
+}
+
+priv fn composite_pass_result(cons: Constraint) -> RuleEvaluation {
+    match cons {
+        .Fair => fair_pass(),
+        .Enabled => rule_pass(),
+    }
+}
+
+priv fn composite_failure_result(cons: Constraint, reasons: Vec<str>) -> RuleEvaluation {
+    let reason: str = if reasons.len() > 0 { reasons[0].clone() } else { "" }
+    match cons {
+        .Fair => RuleEvaluation {
+            enabled: true,
+            fair: .Some(false),
+            reason,
+            reasons: reasons.clone(),
+        },
+        .Enabled => RuleEvaluation {
+            enabled: false,
+            fair: .None,
+            reason,
+            reasons: reasons.clone(),
+        },
+    }
+}
+
+priv fn append_composite_failure_reasons(
+    res: RuleEvaluation,
+    mut reasons: Vec<str>,
+) {
+    if res.reasons.len() > 0 {
+        for i in 0..res.reasons.len() {
+            reasons.push(res.reasons[i].clone())
+        }
+    } else if res.reason != "" {
+        reasons.push(res.reason.clone())
+    }
+}
+
+priv fn combine_composite_results(
+    cons: Constraint,
+    mode: str,
+    results: Vec<RuleEvaluation>,
+) -> RuleEvaluation {
+    let passed: bool = mode == "and"
+    for i in 0..results.len() {
+        let current: bool = composite_passed(cons, results[i].clone())
+        if mode == "and" {
+            if !current {
+                passed = false
+                break
+            }
+        } else {
+            if current {
+                passed = true
+                break
+            }
+        }
+    }
+    if passed {
+        return composite_pass_result(cons)
+    }
+    let reasons: Vec<str> = Vec.new()
+    for i in 0..results.len() {
+        append_composite_failure_reasons(results[i].clone(), mut reasons)
+    }
+    composite_failure_result(cons, reasons)
+}
+
+priv fn eval_any_of(
+    inner: Vec<Rule>,
+    cons: Constraint,
+    field: str,
+    fields: std.OrderedMap<str, FieldDef>,
+    values: std.OrderedMap<str, std.json.Value>,
+    conditions: std.OrderedMap<str, std.json.Value>,
+    prev: Option<std.OrderedMap<str, std.json.Value>>,
+    availability: std.OrderedMap<str, FieldAvailability>,
+) -> RuleEvaluation fails { Error } {
+    let passed = false
+    let reasons: Vec<str> = Vec.new()
+    for i in 0..inner.len() {
+        let res: RuleEvaluation = evaluate_rule(
+            inner[i].clone(), field, fields, values, conditions, prev, availability,
+        )?
+        if composite_passed(cons, res) {
+            passed = true
+            reasons.clear()
+            break
+        }
+        append_composite_failure_reasons(res, mut reasons)
+    }
+    if passed {
+        composite_pass_result(cons)
+    } else {
+        composite_failure_result(cons, reasons)
+    }
+}
+
+priv fn eval_either_of(
+    branches: Vec<NamedRuleBranch>,
+    cons: Constraint,
+    field: str,
+    fields: std.OrderedMap<str, FieldDef>,
+    values: std.OrderedMap<str, std.json.Value>,
+    conditions: std.OrderedMap<str, std.json.Value>,
+    prev: Option<std.OrderedMap<str, std.json.Value>>,
+    availability: std.OrderedMap<str, FieldAvailability>,
+) -> RuleEvaluation fails { Error } {
+    let branch_results: Vec<RuleEvaluation> = Vec.new()
+    for i in 0..branches.len() {
+        let inner_results: Vec<RuleEvaluation> = Vec.new()
+        for j in 0..branches[i].rules.len() {
+            let res: RuleEvaluation = evaluate_rule(
+                branches[i].rules[j].clone(), field, fields, values, conditions, prev, availability,
+            )?
+            inner_results.push(res)
+        }
+        branch_results.push(combine_composite_results(cons, "and", inner_results))
+    }
+    combine_composite_results(cons, "or", branch_results)
+}

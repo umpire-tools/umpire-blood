@@ -1,0 +1,187 @@
+namespace umpire
+
+/// The field dependency graph used for topological evaluation order.
+pub struct Graph {
+    priv nodes: Vec<str>,
+    priv adjacency: Vec<Vec<str>>,
+    priv incoming: Vec<u64>,
+}
+
+priv fn node_index(nodes: Vec<str>, name: str) -> Option<u64> {
+    for i in 0..nodes.len() {
+        if nodes[i] == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn build_graph(field_order: Vec<str>, rules: Vec<Rule>) -> Graph {
+    let n: u64 = field_order.len()
+    let nodes: Vec<str> = Vec.with_capacity(n)
+    let adjacency: Vec<Vec<str>> = Vec.with_capacity(n)
+    let incoming: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        nodes.push(field_order[i].clone())
+        adjacency.push(Vec.new())
+        incoming.push(0)
+    }
+
+    let seen_edges: Vec<str> = Vec.new()
+    for r in 0..rules.len() {
+        let rule = rules[r].clone()
+        match rule {
+            .OneOf { .. } => continue,
+            _ => (),
+        }
+        let (ordering, _) = rule.graph_sources()
+        let targets = rule.targets()
+        let kind = rule.kind_name()
+        for si in 0..ordering.len() {
+            let source: str = ordering[si].clone()
+            for ti in 0..targets.len() {
+                let target: str = targets[ti].clone()
+                if source == target {
+                    continue
+                }
+                let key: str = "${source}:${target}:${kind}"
+                if seen_edges.contains(key.clone()) {
+                    continue
+                }
+                seen_edges.push(key)
+                match (node_index(nodes, source), node_index(nodes, target)) {
+                    (.Some(s_idx), .Some(t_idx)) => {
+                        adjacency[s_idx].push(target.clone())
+                        incoming[t_idx] += 1
+                    },
+                    _ => (),
+                }
+            }
+        }
+    }
+
+    Graph { nodes, adjacency, incoming }
+}
+
+priv fn dfs_cycle(
+    g: Graph,
+    idx: u64,
+    mut visited: Vec<bool>,
+    mut active: Vec<bool>,
+    mut path: Vec<str>,
+) -> Option<Vec<str>> {
+    visited[idx] = true
+    active[idx] = true
+    let node_name: str = g.nodes[idx].clone()
+    path.push(node_name)
+
+    for i in 0..g.adjacency[idx].len() {
+        let next_name: str = g.adjacency[idx][i].clone()
+        let next: u64 = match node_index(g.nodes, next_name) {
+            .Some(n) => n,
+            .None => continue,
+        }
+        if !visited[next] {
+            match dfs_cycle(g, next, mut visited, mut active, mut path) {
+                .Some(cycle) => return .Some(cycle),
+                .None => (),
+            }
+        } else if active[next] {
+            let start: u64 = find_in_path(path, next_name)
+            let cycle: Vec<str> = Vec.new()
+            for j in start..path.len() {
+                cycle.push(path[j].clone())
+            }
+            cycle.push(next_name.clone())
+            return .Some(cycle)
+        }
+    }
+
+    path.truncate(path.len() - 1)
+    active[idx] = false
+    .None
+}
+
+priv fn find_in_path(path: Vec<str>, name: str) -> u64 {
+    for i in 0..path.len() {
+        if path[i] == name {
+            return i
+        }
+    }
+    0
+}
+
+priv fn detect_cycles(g: Graph) -> () fails { Error } {
+    let n: u64 = g.nodes.len()
+    let visited: Vec<bool> = Vec.with_capacity(n)
+    let active: Vec<bool> = Vec.with_capacity(n)
+    for i in 0..n {
+        visited.push(false)
+        active.push(false)
+    }
+    let path: Vec<str> = Vec.new()
+    for i in 0..n {
+        if visited[i] {
+            continue
+        }
+        match dfs_cycle(g, i, mut visited, mut active, mut path) {
+            .Some(cycle) => {
+                let names: str = ""
+                for j in 0..cycle.len() {
+                    if j > 0 {
+                        names.push(" → ")
+                    }
+                    names.push(cycle[j].clone())
+                }
+                fail Error { message: "[@umpire/core] Cycle detected: ${names}" }
+            },
+            .None => (),
+        }
+    }
+}
+
+priv fn topological_sort(g: Graph) -> Vec<str> fails { Error } {
+    let n: u64 = g.nodes.len()
+    let incoming: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        incoming.push(g.incoming[i])
+    }
+
+    let queue: Vec<str> = Vec.new()
+    for i in 0..n {
+        if incoming[i] == 0 {
+            queue.push(g.nodes[i].clone())
+        }
+    }
+
+    let result: Vec<str> = Vec.new()
+    let index: u64 = 0
+    while index < queue.len() {
+        let node: str = queue[index].clone()
+        result.push(node.clone())
+        match node_index(g.nodes, node) {
+            .Some(ni) => {
+                for j in 0..g.adjacency[ni].len() {
+                    let next_name: str = g.adjacency[ni][j].clone()
+                    match node_index(g.nodes, next_name) {
+                        .Some(ti) => {
+                            incoming[ti] -= 1
+                            if incoming[ti] == 0 {
+                                queue.push(next_name.clone())
+                            }
+                        },
+                        .None => (),
+                    }
+                }
+            },
+            .None => (),
+        }
+        index += 1
+    }
+
+    if result.len() != n {
+        detect_cycles(g)?
+        fail Error { message: "[@umpire/core] Unable to produce topological order" }
+    }
+    result
+}

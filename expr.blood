@@ -1,0 +1,270 @@
+namespace umpire
+
+/// Expression DSL AST, evaluated over runtime values and conditions.
+pub enum Expr {
+    Eq { field: str, value: std.json.Value }
+    Neq { field: str, value: std.json.Value }
+    Gt { field: str, value: f64 }
+    Gte { field: str, value: f64 }
+    Lt { field: str, value: f64 }
+    Lte { field: str, value: f64 }
+    Present { field: str }
+    Absent { field: str }
+    Truthy { field: str }
+    Falsy { field: str }
+    In { field: str, values: Vec<std.json.Value> }
+    NotIn { field: str, values: Vec<std.json.Value> }
+    Contains { field: str, value: std.json.Value }
+    FieldInCond { field: str, condition: str }
+    Cond { condition: str }
+    CondEq { condition: str, value: std.json.Value }
+    CondIn { condition: str, values: Vec<std.json.Value> }
+    And { exprs: Vec<Expr> }
+    Or { exprs: Vec<Expr> }
+    Not { expr: Vec<Expr> }
+    Check { field: str, op: CheckOp }
+}
+
+/// The one field an expression references, when it references exactly one.
+pub fn Expr.check_field(e: Expr) -> Option<str> {
+    match e {
+        .Eq { field, .. }
+        | .Neq { field, .. }
+        | .Gt { field, .. }
+        | .Gte { field, .. }
+        | .Lt { field, .. }
+        | .Lte { field, .. }
+        | .Present { field }
+        | .Absent { field }
+        | .Truthy { field }
+        | .Falsy { field }
+        | .In { field, .. }
+        | .NotIn { field, .. }
+        | .Contains { field, .. }
+        | .FieldInCond { field, .. }
+        | .Check { field, .. } => .Some(field.clone()),
+        .Cond { .. } | .CondEq { .. } | .CondIn { .. } => .None,
+        .And { exprs } | .Or { exprs } => unique_check_field(exprs),
+        .Not { expr } => if expr.len() > 0 { expr[0].check_field() } else { .None },
+    }
+}
+
+priv fn unique_check_field(exprs: Vec<Expr>) -> Option<str> {
+    let seen: Vec<str> = Vec.new()
+    for i in 0..exprs.len() {
+        match exprs[i].check_field() {
+            .Some(f) => if !seen.contains(f.clone()) { seen.push(f) },
+            .None => (),
+        }
+    }
+    if seen.len() == 1 { .Some(seen[0].clone()) } else { .None }
+}
+
+/// Evaluates an expression against runtime values and conditions.
+pub fn Expr.eval(
+    e: Expr,
+    values: std.OrderedMap<str, std.json.Value>,
+    conditions: std.OrderedMap<str, std.json.Value>,
+) -> bool fails { Error } {
+    match e {
+        .Eq { field, value } => json_eq(lookup_value(values, field), value),
+        .Neq { field, value } => !json_eq(lookup_value(values, field), value),
+        .Gt { field, value } => match value_as_f64(lookup_value(values, field)) {
+            .Some(n) => n > value,
+            .None => false,
+        },
+        .Gte { field, value } => match value_as_f64(lookup_value(values, field)) {
+            .Some(n) => n >= value,
+            .None => false,
+        },
+        .Lt { field, value } => match value_as_f64(lookup_value(values, field)) {
+            .Some(n) => n < value,
+            .None => false,
+        },
+        .Lte { field, value } => match value_as_f64(lookup_value(values, field)) {
+            .Some(n) => n <= value,
+            .None => false,
+        },
+        .Present { field } => match lookup_value(values, field) {
+            .Null => false,
+            _ => true,
+        },
+        .Absent { field } => match lookup_value(values, field) {
+            .Null => true,
+            _ => false,
+        },
+        .Truthy { field } => is_truthy(lookup_value(values, field)),
+        .Falsy { field } => !is_truthy(lookup_value(values, field)),
+        .In { field, values: allowed } => {
+            list_contains_vec(allowed, lookup_value(values, field))
+        },
+        .NotIn { field, values: allowed } => {
+            !list_contains_vec(allowed, lookup_value(values, field))
+        },
+        .Contains { field, value } => match lookup_value(values, field) {
+            .List { items } => list_contains_buf(items, value),
+            _ => false,
+        },
+        .FieldInCond { field, condition } => {
+            let fv: std.json.Value = lookup_value(values, field)
+            let cv: std.json.Value = condition_value(conditions, condition)?
+            match cv {
+                .List { items } => list_contains_buf(items, fv),
+                _ => fail Error {
+                    message: "[@umpire/dsl] Runtime condition \"$condition\" must be an array for \"fieldInCond\"",
+                },
+            }
+        },
+        .Cond { condition } => is_truthy(condition_value(conditions, condition)?),
+        .CondEq { condition, value } => {
+            json_eq(condition_value(conditions, condition)?, value)
+        },
+        .CondIn { condition, values: allowed } => {
+            list_contains_vec(allowed, condition_value(conditions, condition)?)
+        },
+        .And { exprs } => {
+            for i in 0..exprs.len() {
+                let passed: bool = exprs[i].eval(values, conditions)?
+                if !passed {
+                    return false
+                }
+            }
+            true
+        },
+        .Or { exprs } => {
+            for i in 0..exprs.len() {
+                let passed: bool = exprs[i].eval(values, conditions)?
+                if passed {
+                    return true
+                }
+            }
+            false
+        },
+        .Not { expr } => {
+            if expr.len() == 0 {
+                return false
+            }
+            !expr[0].eval(values, conditions)?
+        },
+        .Check { field, op } => {
+            let v: std.json.Value = lookup_value(values, field)
+            match v {
+                .Null => false,
+                _ => op.validate(v),
+            }
+        },
+    }
+}
+
+priv fn condition_value(
+    conditions: std.OrderedMap<str, std.json.Value>,
+    name: str,
+) -> std.json.Value fails { Error } {
+    if !conditions.contains(name) {
+        fail Error { message: "[@umpire/dsl] Missing runtime condition \"$name\"" }
+    }
+    conditions.get_cloned(name) ?? .Null
+}
+
+/// Serializes an expression back to its JSON shape.
+pub fn Expr.to_value(e: Expr) -> std.json.Value {
+    let entries: Vec<(str, std.json.Value)> = Vec.new()
+    match e.clone() {
+        .Eq { field, value } => {
+            entries.push(("op", .Str { value: "eq" }))
+            entries.push(("field", .Str { value: field }))
+            entries.push(("value", value))
+        },
+        .Neq { field, value } => {
+            entries.push(("op", .Str { value: "neq" }))
+            entries.push(("field", .Str { value: field }))
+            entries.push(("value", value))
+        },
+        .Gt { field, value } => number_bound_entry(mut entries, "gt", field, value),
+        .Gte { field, value } => number_bound_entry(mut entries, "gte", field, value),
+        .Lt { field, value } => number_bound_entry(mut entries, "lt", field, value),
+        .Lte { field, value } => number_bound_entry(mut entries, "lte", field, value),
+        .Present { field } => field_op_entry(mut entries, "present", field),
+        .Absent { field } => field_op_entry(mut entries, "absent", field),
+        .Truthy { field } => field_op_entry(mut entries, "truthy", field),
+        .Falsy { field } => field_op_entry(mut entries, "falsy", field),
+        .In { field, values } => {
+            entries.push(("op", .Str { value: "in" }))
+            entries.push(("field", .Str { value: field }))
+            entries.push(("values", make_list(values)))
+        },
+        .NotIn { field, values } => {
+            entries.push(("op", .Str { value: "notIn" }))
+            entries.push(("field", .Str { value: field }))
+            entries.push(("values", make_list(values)))
+        },
+        .Contains { field, value } => {
+            entries.push(("op", .Str { value: "contains" }))
+            entries.push(("field", .Str { value: field }))
+            entries.push(("value", value))
+        },
+        .FieldInCond { field, condition } => {
+            entries.push(("op", .Str { value: "fieldInCond" }))
+            entries.push(("field", .Str { value: field }))
+            entries.push(("condition", .Str { value: condition }))
+        },
+        .Cond { condition } => {
+            entries.push(("op", .Str { value: "cond" }))
+            entries.push(("condition", .Str { value: condition }))
+        },
+        .CondEq { condition, value } => {
+            entries.push(("op", .Str { value: "condEq" }))
+            entries.push(("condition", .Str { value: condition }))
+            entries.push(("value", value))
+        },
+        .CondIn { condition, values } => {
+            entries.push(("op", .Str { value: "condIn" }))
+            entries.push(("condition", .Str { value: condition }))
+            entries.push(("values", make_list(values)))
+        },
+        .And { exprs } => {
+            entries.push(("op", .Str { value: "and" }))
+            entries.push(("exprs", exprs_to_value(exprs)))
+        },
+        .Or { exprs } => {
+            entries.push(("op", .Str { value: "or" }))
+            entries.push(("exprs", exprs_to_value(exprs)))
+        },
+        .Not { expr } => {
+            entries.push(("op", .Str { value: "not" }))
+            if expr.len() > 0 {
+                entries.push(("expr", expr[0].to_value()))
+            }
+        },
+        .Check { field, op } => {
+            entries.push(("op", .Str { value: "check" }))
+            entries.push(("field", .Str { value: field }))
+            entries.push(("check", make_object(op.to_members())))
+        },
+    }
+    make_object(entries)
+}
+
+priv fn number_bound_entry(
+    mut entries: Vec<(str, std.json.Value)>,
+    op: str,
+    field: str,
+    value: f64,
+) {
+    entries.push(("op", .Str { value: op.clone() }))
+    entries.push(("field", .Str { value: field.clone() }))
+    entries.push(("value", std.json.Value.from_f64(value)))
+}
+
+priv fn field_op_entry(mut entries: Vec<(str, std.json.Value)>, op: str, field: str) {
+    entries.push(("op", .Str { value: op.clone() }))
+    entries.push(("field", .Str { value: field.clone() }))
+}
+
+priv fn exprs_to_value(exprs: Vec<Expr>) -> std.json.Value {
+    let out: Vec<std.json.Value> = Vec.with_capacity(exprs.len())
+    for i in 0..exprs.len() {
+        out.push(exprs[i].to_value())
+    }
+    make_list(out)
+}

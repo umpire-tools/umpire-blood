@@ -1,9 +1,11 @@
+/// Umpire live runtime evaluator for `umpire-spec` v1.2.0 schemas.
+///
+/// This package mirrors the reference `umpire-go` semantics: strict closed-member
+/// schema validation and hydration (`parse_schema`, `schema_from_value`,
+/// `validate_schema`), expression and rule evaluation over insertion-ordered JSON
+/// objects, named portable validators, and the `Engine` surface (`new`,
+/// `from_schema`, `check`, `play`, `init`).
+///
+/// The library core is pure: it has no host filesystem, environment, or network
+/// dependencies. Only the conformance test harness reads fixtures from disk.
 namespace umpire
-
-pub fn greet() -> str {
-    "hello from umpire\n"
-}
-
-test "greets" {
-    assert greet() == "hello from umpire\n"
-}

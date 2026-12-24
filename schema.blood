@@ -1,0 +1,119 @@
+namespace umpire
+
+/// A declared runtime condition's type.
+pub struct ConditionDef {
+    pub def_type: str
+    pub description: Option<str>
+}
+
+/// A field-bound validator spec.
+pub struct ValidatorEntry {
+    pub op: CheckOp
+    pub error: Option<str>
+}
+
+/// A hydrated Umpire JSON schema.
+pub struct Schema {
+    pub fields: std.OrderedMap<str, FieldDef>
+    pub rules: Vec<Rule>
+    pub validators: std.OrderedMap<str, ValidatorEntry>
+    pub conditions: std.OrderedMap<str, ConditionDef>
+    pub excluded: Vec<std.json.Value>
+    pub warnings: Vec<str>
+    pub has_conditions: bool
+    pub has_validators: bool
+    pub has_excluded: bool
+}
+
+/// Emits a field definition's JSON shape.
+pub fn field_def_to_value(def: FieldDef) -> std.json.Value {
+    let entries: Vec<(str, std.json.Value)> = Vec.new()
+    if def.required_present {
+        entries.push(("required", .Bool { value: def.required }))
+    }
+    match def.default {
+        .Some(v) => entries.push(("default", v.clone())),
+        .None => (),
+    }
+    if def.is_empty_present {
+        entries.push(("isEmpty", .Str { value: def.is_empty.to_name() }))
+    }
+    make_object(entries)
+}
+
+/// Emits a condition definition's JSON shape.
+pub fn condition_def_to_value(cdef: ConditionDef) -> std.json.Value {
+    let entries: Vec<(str, std.json.Value)> = Vec.new()
+    entries.push(("type", .Str { value: cdef.def_type.clone() }))
+    match cdef.description {
+        .Some(d) => entries.push(("description", .Str { value: d.clone() })),
+        .None => (),
+    }
+    make_object(entries)
+}
+
+/// Emits a validator spec's JSON shape.
+pub fn validator_entry_to_value(entry: ValidatorEntry) -> std.json.Value {
+    let entries = entry.op.to_members()
+    match entry.error {
+        .Some(e) => entries.push(("error", .Str { value: e.clone() })),
+        .None => (),
+    }
+    make_object(entries)
+}
+
+/// Serializes a hydrated schema back to JSON, carrying excluded metadata.
+pub fn Schema.to_value(s: Schema) -> std.json.Value {
+    let entries: Vec<(str, std.json.Value)> = Vec.new()
+    entries.push(("version", .Number { value: std.json.Number { text: "1" } }))
+
+    if s.has_conditions {
+        let cond_entries: Vec<(str, std.json.Value)> = Vec.new()
+        let keys = s.conditions.keys()
+        for i in 0..keys.len() {
+            let cdef: ConditionDef = s.conditions.get_cloned(keys[i]) ?? ConditionDef {
+                def_type: "",
+                description: .None,
+            }
+            cond_entries.push((keys[i].clone(), condition_def_to_value(cdef)))
+        }
+        entries.push(("conditions", make_object(cond_entries)))
+    }
+
+    let field_entries: Vec<(str, std.json.Value)> = Vec.new()
+    let field_keys = s.fields.keys()
+    for i in 0..field_keys.len() {
+        let def: FieldDef = s.fields.get_cloned(field_keys[i]) ?? FieldDef.new()
+        field_entries.push((field_keys[i].clone(), field_def_to_value(def)))
+    }
+    entries.push(("fields", make_object(field_entries)))
+
+    let rule_values: Vec<std.json.Value> = Vec.with_capacity(s.rules.len())
+    for i in 0..s.rules.len() {
+        rule_values.push(s.rules[i].clone().to_value())
+    }
+    entries.push(("rules", make_list(rule_values)))
+
+    if s.has_validators {
+        let val_entries: Vec<(str, std.json.Value)> = Vec.new()
+        let val_keys = s.validators.keys()
+        for i in 0..val_keys.len() {
+            let entry: ValidatorEntry = s.validators.get_cloned(val_keys[i]) ?? ValidatorEntry {
+                op: .Email,
+                error: .None,
+            }
+            val_entries.push((val_keys[i].clone(), validator_entry_to_value(entry)))
+        }
+        entries.push(("validators", make_object(val_entries)))
+    }
+
+    if s.has_excluded {
+        let excluded: Vec<std.json.Value> = Vec.with_capacity(s.excluded.len())
+        for i in 0..s.excluded.len() {
+            excluded.push(s.excluded[i].clone())
+        }
+        entries.push(("excluded", make_list(excluded)))
+    }
+
+    make_object(entries)
+}

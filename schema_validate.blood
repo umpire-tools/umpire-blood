@@ -1,0 +1,1709 @@
+namespace umpire
+
+priv fn quoted_value(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => "\"$value\"",
+        _ => v.encode(),
+    }
+}
+
+priv fn quoted_opt(v: Option<std.json.Value>) -> str {
+    match v {
+        .Some(x) => quoted_value(x),
+        .None => "null",
+    }
+}
+
+priv fn is_condition_type(s: str) -> bool {
+    s == "boolean" || s == "string" || s == "number" || s == "string[]" || s == "number[]"
+}
+
+priv fn is_empty_strategy_name(s: str) -> bool {
+    EmptyStrategy.from_name(s).is_some()
+}
+
+priv fn assert_known_members(
+    o: std.json.Value,
+    allowed: Vec<str>,
+    context: str,
+) -> () fails { Error } {
+    match value_entries(o) {
+        .Some(entries) => {
+            for i in 0..entries.len() {
+                let key: str = entries[i].0.clone()
+                if !allowed.contains(key.clone()) {
+                    fail Error {
+                        message: "[@umpire/json] $context has unknown member \"$key\"",
+                    }
+                }
+            }
+        },
+        .None => (),
+    }
+}
+
+priv fn assert_string(v: std.json.Value, context: str) -> () fails { Error } {
+    if value_as_str(v).is_none() {
+        fail Error { message: "[@umpire/json] $context must be a string" }
+    }
+}
+
+priv fn assert_number(v: std.json.Value, context: str) -> () fails { Error } {
+    match value_as_f64(v) {
+        .Some(n) => if !std.f64.is_finite(n) {
+            fail Error { message: "[@umpire/json] $context must be a finite number" }
+        },
+        .None => fail Error { message: "[@umpire/json] $context must be a finite number" },
+    }
+}
+
+priv fn assert_primitive(v: std.json.Value, context: str) -> () fails { Error } {
+    if !is_json_primitive(v) {
+        fail Error { message: "[@umpire/json] $context must be a JSON primitive" }
+    }
+}
+
+priv fn assert_primitive_array(v: std.json.Value, context: str) -> () fails { Error } {
+    match value_items(v) {
+        .Some(items) => {
+            for i in 0..items.len() {
+                if !is_json_primitive(items[i]) {
+                    fail Error {
+                        message: "[@umpire/json] $context must be an array of JSON primitives",
+                    }
+                }
+            }
+        },
+        .None => fail Error {
+            message: "[@umpire/json] $context must be an array of JSON primitives",
+        },
+    }
+}
+
+priv fn assert_string_array(v: std.json.Value, context: str) -> () fails { Error } {
+    match value_items(v) {
+        .Some(items) => {
+            for i in 0..items.len() {
+                if value_as_str(items[i]).is_none() {
+                    fail Error {
+                        message: "[@umpire/json] $context must be an array of strings",
+                    }
+                }
+            }
+        },
+        .None => fail Error {
+            message: "[@umpire/json] $context must be an array of strings",
+        },
+    }
+}
+
+priv fn assert_membership_field(
+    op: str,
+    field: str,
+    fields: std.OrderedMap<str, FieldDef>,
+) -> () fails { Error } {
+    if !fields.contains(field) {
+        return
+    }
+    let def: FieldDef = fields.get_cloned(field) ?? FieldDef.new()
+    if op == "in" || op == "notIn" || op == "fieldInCond" {
+        if def.is_empty == .Array {
+            fail Error {
+                message: "[@umpire/json] Expression \"$op\" requires a scalar field, but field \"$field\" is declared \"isEmpty\": \"array\"",
+            }
+        }
+        return
+    }
+    if op == "contains" {
+        match def.is_empty {
+            .String | .Number | .Boolean | .Object => {
+                let strategy: str = def.is_empty.to_name()
+                fail Error {
+                    message: "[@umpire/json] Expression \"contains\" requires an array field, but field \"$field\" is declared \"isEmpty\": \"$strategy\"",
+                }
+            },
+            _ => (),
+        }
+    }
+}
+
+priv fn validate_condition(name: str, def: std.json.Value) -> () fails { Error } {
+    if value_entries(def).is_none() {
+        fail Error {
+            message: "[@umpire/json] condition \"$name\" definition must be an object",
+        }
+    }
+    let allowed: Vec<str> = ["type", "description"]
+    assert_known_members(def, allowed, "condition definition")?
+    let type_str: str = match value_get(def, "type") {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+    if !is_condition_type(type_str) {
+        fail Error {
+            message: "[@umpire/json] condition \"$name\" must use a supported type",
+        }
+    }
+    match value_get(def, "description") {
+        .Some(d) => if value_as_str(d).is_none() {
+            fail Error {
+                message: "[@umpire/json] condition \"$name\" description must be a string when provided",
+            }
+        },
+        .None => (),
+    }
+}
+
+fn field_def_from_object(def_obj: std.json.Value) -> FieldDef {
+    let required_present: bool = value_get(def_obj, "required").is_some()
+    let required: bool = match value_get(def_obj, "required") {
+        .Some(v) => value_as_bool(v) ?? false,
+        .None => false,
+    }
+    let default_opt: Option<std.json.Value> = value_get(def_obj, "default")
+    let is_empty_present: bool = value_get(def_obj, "isEmpty").is_some()
+    let is_empty: EmptyStrategy = match value_get(def_obj, "isEmpty") {
+        .Some(v) => match value_as_str(v) {
+            .Some(s) => EmptyStrategy.from_name(s) ?? .Present,
+            .None => .Present,
+        },
+        .None => .Present,
+    }
+    FieldDef {
+        required,
+        default: default_opt,
+        is_empty,
+        required_present,
+        is_empty_present,
+    }
+}
+
+priv fn validate_field_def(name: str, def: std.json.Value) -> () fails { Error } {
+    if value_entries(def).is_none() {
+        fail Error {
+            message: "[@umpire/json] Field \"$name\" definition must be an object",
+        }
+    }
+    let allowed: Vec<str> = ["required", "default", "isEmpty"]
+    assert_known_members(def, allowed, "field definition")?
+    match value_get(def, "required") {
+        .Some(v) => if value_as_bool(v).is_none() {
+            fail Error {
+                message: "[@umpire/json] Field \"$name\" required must be a boolean when provided",
+            }
+        },
+        .None => (),
+    }
+    match value_get(def, "default") {
+        .Some(v) => if !is_json_primitive(v) {
+            fail Error {
+                message: "[@umpire/json] Field \"$name\" has a non-serializable default value",
+            }
+        },
+        .None => (),
+    }
+    match value_get(def, "isEmpty") {
+        .Some(v) => match value_as_str(v) {
+            .Some(s) => if !is_empty_strategy_name(s) {
+                fail Error {
+                    message: "[@umpire/json] Unknown isEmpty strategy \"$s\"",
+                }
+            },
+            .None => {
+                let shown: str = v.encode()
+                fail Error {
+                    message: "[@umpire/json] Unknown isEmpty strategy ${shown}",
+                }
+            },
+        },
+        .None => (),
+    }
+}
+
+priv fn validator_spec_members_for_op(op: Option<std.json.Value>) -> Vec<str> {
+    let op_name: str = match op {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+    let allowed: Vec<str> = if op_name == "email" || op_name == "url" || op_name == "integer" {
+        ["op"]
+    } else if op_name == "matches" {
+        ["op", "pattern"]
+    } else if op_name == "minLength" || op_name == "maxLength" || op_name == "min" || op_name == "max" {
+        ["op", "value"]
+    } else if op_name == "range" {
+        ["op", "min", "max"]
+    } else {
+        ["op"]
+    }
+    allowed
+}
+
+priv fn assert_valid_validator_spec(spec: std.json.Value) -> () fails { Error } {
+    let op_val: Option<std.json.Value> = value_get(spec, "op")
+    let op_name: str = match op_val {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+    if op_name == "email" || op_name == "url" || op_name == "integer" {
+        return
+    }
+    if op_name == "matches" {
+        let pattern: str = match value_get(spec, "pattern") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        let _op: CheckOp = matches(pattern)?
+        return
+    }
+    if op_name == "minLength" || op_name == "maxLength" || op_name == "min" || op_name == "max" {
+        let vv: std.json.Value = value_get(spec, "value") ?? .Null
+        match value_as_f64(vv) {
+            .Some(n) => if !std.f64.is_finite(n) {
+                fail Error {
+                    message: "[@umpire/json] Validator \"$op_name\" requires a numeric value",
+                }
+            },
+            .None => fail Error {
+                message: "[@umpire/json] Validator \"$op_name\" requires a numeric value",
+            },
+        }
+        return
+    }
+    if op_name == "range" {
+        let min_v: std.json.Value = value_get(spec, "min") ?? .Null
+        let max_v: std.json.Value = value_get(spec, "max") ?? .Null
+        let lo_ok: bool = match value_as_f64(min_v) {
+            .Some(n) => std.f64.is_finite(n),
+            .None => false,
+        }
+        let hi_ok: bool = match value_as_f64(max_v) {
+            .Some(n) => std.f64.is_finite(n),
+            .None => false,
+        }
+        if !lo_ok || !hi_ok {
+            fail Error {
+                message: "[@umpire/json] Validator \"range\" requires numeric min and max values",
+            }
+        }
+        return
+    }
+    fail Error {
+        message: "[@umpire/json] Unknown validator op ${quoted_opt(op_val)}",
+    }
+}
+
+priv fn validate_validator_spec_members(
+    spec: std.json.Value,
+    additional: Vec<str>,
+) -> () fails { Error } {
+    let allowed: Vec<str> = validator_spec_members_for_op(value_get(spec, "op"))
+    for i in 0..additional.len() {
+        allowed.push(additional[i].clone())
+    }
+    assert_known_members(spec, allowed, "Validator spec")?
+
+    let op_val: Option<std.json.Value> = value_get(spec, "op")
+    let op_name: str = match op_val {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+    if op_name == "email" || op_name == "url" || op_name == "integer" {
+        ()
+    } else if op_name == "matches" {
+        assert_string(value_get(spec, "pattern") ?? .Null, "Validator \"matches\" pattern")?
+    } else if op_name == "minLength" || op_name == "maxLength" || op_name == "min" || op_name == "max" {
+        assert_number(value_get(spec, "value") ?? .Null, "Validator \"$op_name\" value")?
+    } else if op_name == "range" {
+        assert_number(value_get(spec, "min") ?? .Null, "Validator \"range\" min")?
+        assert_number(value_get(spec, "max") ?? .Null, "Validator \"range\" max")?
+    } else {
+        ()
+    }
+    assert_valid_validator_spec(spec)?
+}
+
+priv fn validate_validator(
+    field: str,
+    validator: std.json.Value,
+    fields: std.OrderedMap<str, FieldDef>,
+) -> () fails { Error } {
+    if !fields.contains(field) {
+        fail Error {
+            message: "[@umpire/json] Validator references unknown field \"$field\" (validator)",
+        }
+    }
+    if value_entries(validator).is_none() {
+        fail Error {
+            message: "[@umpire/json] Validator for field \"$field\" must be an object",
+        }
+    }
+    let extra: Vec<str> = ["error"]
+    validate_validator_spec_members(validator, extra)?
+    match value_get(validator, "error") {
+        .Some(v) => if value_as_str(v).is_none() {
+            fail Error {
+                message: "[@umpire/json] Validator for field \"$field\" must use a string error when provided",
+            }
+        },
+        .None => (),
+    }
+}
+
+priv fn validate_excluded_rule(rule: std.json.Value) -> () fails { Error } {
+    if value_entries(rule).is_none() {
+        fail Error { message: "[@umpire/json] Excluded rule must be an object" }
+    }
+    let allowed: Vec<str> = ["type", "field", "description", "key", "signature"]
+    assert_known_members(rule, allowed, "Excluded rule")?
+    let type_str: str = match value_get(rule, "type") {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+    if type_str == "" {
+        fail Error {
+            message: "[@umpire/json] Excluded rules must include a non-empty string type",
+        }
+    }
+    match value_get(rule, "field") {
+        .Some(v) => if value_as_str(v).is_none() {
+            fail Error {
+                message: "[@umpire/json] Excluded rule field must be a string when provided",
+            }
+        },
+        .None => (),
+    }
+    let desc_str: str = match value_get(rule, "description") {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+    if desc_str == "" {
+        fail Error {
+            message: "[@umpire/json] Excluded rules must include a non-empty string description",
+        }
+    }
+    match value_get(rule, "key") {
+        .Some(v) => if value_as_str(v).is_none() {
+            fail Error {
+                message: "[@umpire/json] Excluded rule key must be a string when provided",
+            }
+        },
+        .None => (),
+    }
+    match value_get(rule, "signature") {
+        .Some(v) => if value_as_str(v).is_none() {
+            fail Error {
+                message: "[@umpire/json] Excluded rule signature must be a string when provided",
+            }
+        },
+        .None => (),
+    }
+}
+
+priv fn validate_expression(
+    raw: std.json.Value,
+    fields: std.OrderedMap<str, FieldDef>,
+) -> () fails { Error } {
+    if value_entries(raw).is_none() {
+        fail Error { message: "[@umpire/json] Expression must be an object" }
+    }
+    let op_val: Option<std.json.Value> = value_get(raw, "op")
+    let op: str = match op_val {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+
+    if op == "eq" || op == "neq" {
+        let allowed: Vec<str> = ["op", "field", "value"]
+        assert_known_members(raw, allowed, "Expression")?
+        assert_string(value_get(raw, "field") ?? .Null, "Expression \"$op\" field")?
+        assert_primitive(value_get(raw, "value") ?? .Null, "Expression \"$op\" value")?
+        return
+    }
+    if op == "gt" || op == "gte" || op == "lt" || op == "lte" {
+        let allowed: Vec<str> = ["op", "field", "value"]
+        assert_known_members(raw, allowed, "Expression")?
+        assert_string(value_get(raw, "field") ?? .Null, "Expression \"$op\" field")?
+        assert_number(value_get(raw, "value") ?? .Null, "Expression \"$op\" value")?
+        return
+    }
+    if op == "present" || op == "absent" || op == "truthy" || op == "falsy" {
+        let allowed: Vec<str> = ["op", "field"]
+        assert_known_members(raw, allowed, "Expression")?
+        assert_string(value_get(raw, "field") ?? .Null, "Expression \"$op\" field")?
+        return
+    }
+    if op == "in" || op == "notIn" {
+        let allowed: Vec<str> = ["op", "field", "values"]
+        assert_known_members(raw, allowed, "Expression")?
+        assert_string(value_get(raw, "field") ?? .Null, "Expression \"$op\" field")?
+        assert_primitive_array(value_get(raw, "values") ?? .Null, "Expression \"$op\" values")?
+        let field_name: str = match value_get(raw, "field") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_membership_field(op, field_name, fields)?
+        return
+    }
+    if op == "contains" {
+        let allowed: Vec<str> = ["op", "field", "value"]
+        assert_known_members(raw, allowed, "Expression")?
+        assert_string(value_get(raw, "field") ?? .Null, "Expression \"contains\" field")?
+        match value_get(raw, "value") {
+            .Some(v) => {
+                assert_primitive(v, "Expression \"contains\" value")?
+            },
+            .None => fail Error {
+                message: "[@umpire/json] Expression \"contains\" requires a value",
+            },
+        }
+        let field_name: str = match value_get(raw, "field") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_membership_field(op, field_name, fields)?
+        return
+    }
+    if op == "cond" {
+        let allowed: Vec<str> = ["op", "condition"]
+        assert_known_members(raw, allowed, "Expression")?
+        assert_string(value_get(raw, "condition") ?? .Null, "Expression \"cond\" condition")?
+        return
+    }
+    if op == "condEq" {
+        let allowed: Vec<str> = ["op", "condition", "value"]
+        assert_known_members(raw, allowed, "Expression")?
+        assert_string(value_get(raw, "condition") ?? .Null, "Expression \"condEq\" condition")?
+        assert_primitive(value_get(raw, "value") ?? .Null, "Expression \"condEq\" value")?
+        return
+    }
+    if op == "condIn" {
+        let allowed: Vec<str> = ["op", "condition", "values"]
+        assert_known_members(raw, allowed, "Expression")?
+        assert_string(value_get(raw, "condition") ?? .Null, "Expression \"condIn\" condition")?
+        assert_primitive_array(value_get(raw, "values") ?? .Null, "Expression \"condIn\" values")?
+        return
+    }
+    if op == "fieldInCond" {
+        let allowed: Vec<str> = ["op", "field", "condition"]
+        assert_known_members(raw, allowed, "Expression")?
+        assert_string(value_get(raw, "field") ?? .Null, "Expression \"fieldInCond\" field")?
+        assert_string(value_get(raw, "condition") ?? .Null, "Expression \"fieldInCond\" condition")?
+        let field_name: str = match value_get(raw, "field") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_membership_field(op, field_name, fields)?
+        return
+    }
+    if op == "and" || op == "or" {
+        let allowed: Vec<str> = ["op", "exprs"]
+        assert_known_members(raw, allowed, "Expression")?
+        match value_get(raw, "exprs") {
+            .Some(v) => match value_items(v) {
+                .Some(items) => {
+                    for i in 0..items.len() {
+                        validate_expression(items[i].clone(), fields)?
+                    }
+                },
+                .None => fail Error {
+                    message: "[@umpire/json] Expression \"$op\" exprs must be an array",
+                },
+            },
+            .None => fail Error {
+                message: "[@umpire/json] Expression \"$op\" exprs must be an array",
+            },
+        }
+        return
+    }
+    if op == "not" {
+        let allowed: Vec<str> = ["op", "expr"]
+        assert_known_members(raw, allowed, "Expression")?
+        let inner: std.json.Value = value_get(raw, "expr") ?? .Null
+        validate_expression(inner, fields)?
+        return
+    }
+    if op == "check" {
+        let allowed: Vec<str> = ["op", "field", "check"]
+        assert_known_members(raw, allowed, "Expression")?
+        assert_string(value_get(raw, "field") ?? .Null, "Expression \"check\" field")?
+        let check_val: std.json.Value = value_get(raw, "check") ?? .Null
+        if value_entries(check_val).is_none() {
+            fail Error { message: "[@umpire/json] Validator spec must be an object" }
+        }
+        let no_extra: Vec<str> = []
+        validate_validator_spec_members(check_val, no_extra)?
+        return
+    }
+    fail Error {
+        message: "[@umpire/json] Unknown expression op ${quoted_opt(op_val)}",
+    }
+}
+
+priv fn assert_expr_field(
+    field: str,
+    op: str,
+    fields: std.OrderedMap<str, FieldDef>,
+) -> () fails { Error } {
+    if !fields.contains(field) {
+        fail Error {
+            message: "[@umpire/dsl] Unknown field \"$field\" in \"$op\" expression",
+        }
+    }
+}
+
+priv fn assert_condition_declared(
+    condition: str,
+    op: str,
+    conditions: std.OrderedMap<str, ConditionDef>,
+) -> () fails { Error } {
+    if !conditions.contains(condition) {
+        fail Error {
+            message: "[@umpire/dsl] Unknown condition \"$condition\" in \"$op\" expression",
+        }
+    }
+}
+
+fn compile_expr(
+    raw: std.json.Value,
+    fields: std.OrderedMap<str, FieldDef>,
+    conditions: std.OrderedMap<str, ConditionDef>,
+) -> Expr fails { Error } {
+    if value_entries(raw).is_none() {
+        fail Error { message: "[@umpire/dsl] Expression must be an object" }
+    }
+    let op_val: Option<std.json.Value> = value_get(raw, "op")
+    let op: str = match op_val {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+
+    if op == "eq" || op == "neq" {
+        let field: str = match value_get(raw, "field") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_expr_field(field, op, fields)?
+        let value: std.json.Value = value_get(raw, "value") ?? .Null
+        if op == "eq" {
+            return Expr.Eq { field, value }
+        } else {
+            return Expr.Neq { field, value }
+        }
+    }
+    if op == "gt" || op == "gte" || op == "lt" || op == "lte" {
+        let field: str = match value_get(raw, "field") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_expr_field(field, op, fields)?
+        let value: f64 = match value_get(raw, "value") {
+            .Some(v) => value_as_f64(v) ?? 0.0,
+            .None => 0.0,
+        }
+        if op == "gt" { return Expr.Gt { field, value } }
+        if op == "gte" { return Expr.Gte { field, value } }
+        if op == "lt" { return Expr.Lt { field, value } }
+        return Expr.Lte { field, value }
+    }
+    if op == "present" || op == "absent" || op == "truthy" || op == "falsy" {
+        let field: str = match value_get(raw, "field") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_expr_field(field, op, fields)?
+        if op == "present" { return Expr.Present { field } }
+        if op == "absent" { return Expr.Absent { field } }
+        if op == "truthy" { return Expr.Truthy { field } }
+        return Expr.Falsy { field }
+    }
+    if op == "in" || op == "notIn" {
+        let field: str = match value_get(raw, "field") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_expr_field(field, op, fields)?
+        let allowed: Vec<std.json.Value> = match value_get(raw, "values") {
+            .Some(v) => match value_items(v) {
+                .Some(items) => items,
+                .None => fail Error {
+                    message: "[@umpire/dsl] \"$op\" expression requires a values array",
+                },
+            },
+            .None => fail Error {
+                message: "[@umpire/dsl] \"$op\" expression requires a values array",
+            },
+        }
+        if op == "in" {
+            return Expr.In { field, values: allowed }
+        } else {
+            return Expr.NotIn { field, values: allowed }
+        }
+    }
+    if op == "contains" {
+        let field: str = match value_get(raw, "field") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_expr_field(field, op, fields)?
+        let value: std.json.Value = value_get(raw, "value") ?? .Null
+        return Expr.Contains { field, value }
+    }
+    if op == "fieldInCond" {
+        let field: str = match value_get(raw, "field") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_expr_field(field, op, fields)?
+        let condition: str = match value_get(raw, "condition") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_condition_declared(condition, op, conditions)?
+        let def: ConditionDef = conditions.get_cloned(condition) ?? ConditionDef {
+            def_type: "",
+            description: .None,
+        }
+        if def.def_type != "string[]" && def.def_type != "number[]" {
+            fail Error {
+                message: "[@umpire/dsl] \"fieldInCond\" requires an array condition, but \"$condition\" is \"${def.def_type}\"",
+            }
+        }
+        return Expr.FieldInCond { field, condition }
+    }
+    if op == "cond" {
+        let condition: str = match value_get(raw, "condition") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_condition_declared(condition, op, conditions)?
+        return Expr.Cond { condition }
+    }
+    if op == "condEq" {
+        let condition: str = match value_get(raw, "condition") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_condition_declared(condition, op, conditions)?
+        let value: std.json.Value = value_get(raw, "value") ?? .Null
+        return Expr.CondEq { condition, value }
+    }
+    if op == "condIn" {
+        let condition: str = match value_get(raw, "condition") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_condition_declared(condition, op, conditions)?
+        let allowed: Vec<std.json.Value> = match value_get(raw, "values") {
+            .Some(v) => match value_items(v) {
+                .Some(items) => items,
+                .None => fail Error {
+                    message: "[@umpire/dsl] \"condIn\" expression requires a values array",
+                },
+            },
+            .None => fail Error {
+                message: "[@umpire/dsl] \"condIn\" expression requires a values array",
+            },
+        }
+        return Expr.CondIn { condition, values: allowed }
+    }
+    if op == "and" || op == "or" {
+        let raw_exprs: Option<std.json.Value> = value_get(raw, "exprs")
+        let items_opt: Option<Vec<std.json.Value>> = match raw_exprs {
+            .Some(v) => value_items(v),
+            .None => .None,
+        }
+        let items: Vec<std.json.Value> = match items_opt {
+            .Some(xs) => xs,
+            .None => fail Error {
+                message: "[@umpire/dsl] \"$op\" expression requires an exprs array",
+            },
+        }
+        if items.len() == 0 {
+            fail Error {
+                message: "[@umpire/dsl] \"$op\" expression requires an exprs array",
+            }
+        }
+        let compiled: Vec<Expr> = Vec.with_capacity(items.len())
+        for i in 0..items.len() {
+            let child: Expr = compile_expr(items[i], fields, conditions)?
+            compiled.push(child)
+        }
+        if op == "and" {
+            return Expr.And { exprs: compiled }
+        } else {
+            return Expr.Or { exprs: compiled }
+        }
+    }
+    if op == "not" {
+        let inner_val: std.json.Value = match value_get(raw, "expr") {
+            .Some(v) => v,
+            .None => fail Error {
+                message: "[@umpire/dsl] \"not\" expression requires an expr field",
+            },
+        }
+        let inner: Expr = compile_expr(inner_val, fields, conditions)?
+        let wrapped: Vec<Expr> = Vec.new()
+        wrapped.push(inner)
+        return Expr.Not { expr: wrapped }
+    }
+    if op == "check" {
+        let field: str = match value_get(raw, "field") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_expr_field(field, op, fields)?
+        let check_obj: std.json.Value = value_get(raw, "check") ?? .Null
+        let op_body: CheckOp = parse_check_op(check_obj)?
+        return Expr.Check { field, op: op_body }
+    }
+    fail Error {
+        message: "[@umpire/dsl] Unknown expression op ${quoted_opt(op_val)}",
+    }
+}
+
+priv fn validate_rule_members(rule: std.json.Value) -> () fails { Error } {
+    let type_val: Option<std.json.Value> = value_get(rule, "type")
+    let rule_type: str = match type_val {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+    if rule_type == "requires" {
+        let allowed: Vec<str> = if value_get(rule, "dependency").is_some() {
+            ["type", "field", "dependency", "reason"]
+        } else if value_get(rule, "dependencies").is_some() {
+            ["type", "field", "dependencies", "reason"]
+        } else {
+            ["type", "field", "when", "reason"]
+        }
+        assert_known_members(rule, allowed, "Rule")?
+        return
+    }
+    if rule_type == "enabledWhen" || rule_type == "fairWhen" {
+        let allowed: Vec<str> = ["type", "field", "when", "reason"]
+        assert_known_members(rule, allowed, "Rule")?
+        return
+    }
+    if rule_type == "disables" {
+        let allowed: Vec<str> = if value_get(rule, "source").is_some() {
+            ["type", "source", "targets", "reason"]
+        } else {
+            ["type", "when", "targets", "reason"]
+        }
+        assert_known_members(rule, allowed, "Rule")?
+        return
+    }
+    if rule_type == "oneOf" || rule_type == "eitherOf" {
+        let allowed: Vec<str> = ["type", "group", "branches"]
+        assert_known_members(rule, allowed, "Rule")?
+        return
+    }
+    if rule_type == "anyOf" {
+        let allowed: Vec<str> = ["type", "rules"]
+        assert_known_members(rule, allowed, "Rule")?
+        return
+    }
+    if rule_type == "check" {
+        let allowed: Vec<str> = ["type", "field", "reason"]
+        let spec_members: Vec<str> = validator_spec_members_for_op(value_get(rule, "op"))
+        for i in 0..spec_members.len() {
+            allowed.push(spec_members[i].clone())
+        }
+        assert_known_members(rule, allowed, "Rule")?
+        return
+    }
+    fail Error { message: "[@umpire/json] Unknown rule type ${quoted_opt(type_val)}" }
+}
+
+priv fn validate_rule_shape(
+    rule: std.json.Value,
+    fields: std.OrderedMap<str, FieldDef>,
+) -> () fails { Error } {
+    validate_rule_members(rule)?
+    match value_get(rule, "reason") {
+        .Some(r) => assert_string(r, "Rule reason")?,
+        .None => (),
+    }
+    let rule_type: str = match value_get(rule, "type") {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+    if rule_type == "requires" {
+        assert_string(value_get(rule, "field") ?? .Null, "Rule \"requires\" field")?
+        if value_get(rule, "dependency").is_some() {
+            assert_string(
+                value_get(rule, "dependency") ?? .Null,
+                "Rule \"requires\" dependency",
+            )?
+            return
+        }
+        if value_get(rule, "dependencies").is_some() {
+            let deps_val: std.json.Value = value_get(rule, "dependencies") ?? .Null
+            match value_items(deps_val) {
+                .Some(deps) => {
+                    for i in 0..deps.len() {
+                        if value_as_str(deps[i]).is_some() {
+                            continue
+                        }
+                        validate_expression(deps[i].clone(), fields)?
+                    }
+                },
+                .None => fail Error {
+                    message: "[@umpire/json] Rule \"requires\" dependencies must be an array",
+                },
+            }
+            return
+        }
+        validate_expression(value_get(rule, "when") ?? .Null, fields)?
+        return
+    }
+    if rule_type == "enabledWhen" || rule_type == "fairWhen" {
+        assert_string(value_get(rule, "field") ?? .Null, "Rule \"$rule_type\" field")?
+        validate_expression(value_get(rule, "when") ?? .Null, fields)?
+        return
+    }
+    if rule_type == "disables" {
+        assert_string_array(value_get(rule, "targets") ?? .Null, "Rule \"disables\" targets")?
+        if value_get(rule, "source").is_some() {
+            assert_string(value_get(rule, "source") ?? .Null, "Rule \"disables\" source")?
+            return
+        }
+        validate_expression(value_get(rule, "when") ?? .Null, fields)?
+        return
+    }
+    if rule_type == "oneOf" {
+        assert_string(value_get(rule, "group") ?? .Null, "Rule \"oneOf\" group")?
+        let branches_val: std.json.Value = value_get(rule, "branches") ?? .Null
+        match value_entries(branches_val) {
+            .Some(branches) => {
+                for i in 0..branches.len() {
+                    let branch_name: str = branches[i].0.clone()
+                    assert_string_array(
+                        branches[i].1.clone(),
+                        "Rule \"oneOf\" branch \"$branch_name\"",
+                    )?
+                }
+            },
+            .None => fail Error {
+                message: "[@umpire/json] Rule \"oneOf\" branches must be an object",
+            },
+        }
+        return
+    }
+    if rule_type == "eitherOf" {
+        assert_string(value_get(rule, "group") ?? .Null, "Rule \"eitherOf\" group")?
+        let branches_val: std.json.Value = value_get(rule, "branches") ?? .Null
+        match value_entries(branches_val) {
+            .Some(branches) => {
+                for i in 0..branches.len() {
+                    let branch_name: str = branches[i].0.clone()
+                    if value_items(branches[i].1.clone()).is_none() {
+                        fail Error {
+                            message: "[@umpire/json] Rule \"eitherOf\" branch \"$branch_name\" must be an array",
+                        }
+                    }
+                }
+            },
+            .None => fail Error {
+                message: "[@umpire/json] Rule \"eitherOf\" branches must be an object",
+            },
+        }
+        return
+    }
+    if rule_type == "anyOf" {
+        let rules_val: std.json.Value = value_get(rule, "rules") ?? .Null
+        if value_items(rules_val).is_none() {
+            fail Error { message: "[@umpire/json] Rule \"anyOf\" rules must be an array" }
+        }
+        return
+    }
+    if rule_type == "check" {
+        assert_string(value_get(rule, "field") ?? .Null, "Rule \"check\" field")?
+        let extra: Vec<str> = ["type", "field", "reason"]
+        validate_validator_spec_members(rule, extra)?
+        return
+    }
+    let type_val: Option<std.json.Value> = value_get(rule, "type")
+    fail Error { message: "[@umpire/json] Unknown rule type ${quoted_opt(type_val)}" }
+}
+
+priv fn unique_sorted(items: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..items.len() {
+        if !out.contains(items[i].clone()) {
+            out.push(items[i].clone())
+        }
+    }
+    out.sort()
+    out
+}
+
+pub struct CompositeShape {
+    pub targets: Vec<str>,
+    pub constraint: Constraint,
+}
+
+priv fn resolve_either_of_shape(rule: std.json.Value) -> CompositeShape fails { Error } {
+    let group: str = match value_get(rule, "group") {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+    let branches_val: std.json.Value = value_get(rule, "branches") ?? .Null
+    let branches: Vec<(str, std.json.Value)> = match value_entries(branches_val) {
+        .Some(es) => es,
+        .None => fail Error {
+            message: "[@umpire/json] Rule \"eitherOf\" branches must be an object",
+        },
+    }
+    if branches.len() == 0 {
+        fail Error {
+            message: "[@umpire/json] eitherOf(\"$group\") must include at least one branch",
+        }
+    }
+    let all: Vec<std.json.Value> = Vec.new()
+    for i in 0..branches.len() {
+        let branch_name: str = branches[i].0.clone()
+        let branch_rules: Vec<std.json.Value> = match value_items(branches[i].1.clone()) {
+            .Some(rs) => rs,
+            .None => fail Error {
+                message: "[@umpire/json] Rule \"eitherOf\" branch \"$branch_name\" must be an array",
+            },
+        }
+        if branch_rules.len() == 0 {
+            fail Error {
+                message: "[@umpire/json] eitherOf(\"$group\") branch \"$branch_name\" must not be empty",
+            }
+        }
+        for j in 0..branch_rules.len() {
+            all.push(branch_rules[j].clone())
+        }
+    }
+    resolve_composite_shape("eitherOf(\"$group\")", all)?
+}
+
+priv fn rule_targets(rule: std.json.Value) -> Vec<str> fails { Error } {
+    let rule_type: str = match value_get(rule, "type") {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+    if rule_type == "requires" || rule_type == "enabledWhen" || rule_type == "fairWhen" || rule_type == "check" {
+        let field: str = match value_get(rule, "field") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        let out: Vec<str> = Vec.new()
+        out.push(field)
+        return out
+    }
+    if rule_type == "disables" {
+        let out: Vec<str> = Vec.new()
+        match value_get(rule, "targets") {
+            .Some(v) => match value_items(v) {
+                .Some(items) => {
+                    for i in 0..items.len() {
+                        out.push(value_as_str(items[i].clone()) ?? "")
+                    }
+                },
+                .None => (),
+            },
+            .None => (),
+        }
+        return out
+    }
+    if rule_type == "oneOf" {
+        let branches_val: std.json.Value = value_get(rule, "branches") ?? .Null
+        let branches: Vec<(str, std.json.Value)> = match value_entries(branches_val) {
+            .Some(es) => es,
+            .None => fail Error {
+                message: "[@umpire/json] Rule \"oneOf\" branches must be an object",
+            },
+        }
+        let seen: Vec<str> = Vec.new()
+        let out: Vec<str> = Vec.new()
+        for i in 0..branches.len() {
+            let branch_fields: Vec<std.json.Value> = match value_items(branches[i].1.clone()) {
+                .Some(fs) => fs,
+                .None => Vec.new(),
+            }
+            for j in 0..branch_fields.len() {
+                let name: str = value_as_str(branch_fields[j].clone()) ?? ""
+                if !seen.contains(name.clone()) {
+                    seen.push(name.clone())
+                    out.push(name)
+                }
+            }
+        }
+        return out
+    }
+    if rule_type == "anyOf" {
+        let rules_val: std.json.Value = value_get(rule, "rules") ?? .Null
+        let rules: Vec<std.json.Value> = match value_items(rules_val) {
+            .Some(rs) => rs,
+            .None => Vec.new(),
+        }
+        let shape: CompositeShape = resolve_composite_shape("anyOf()", rules)?
+        return shape.targets
+    }
+    if rule_type == "eitherOf" {
+        let shape: CompositeShape = resolve_either_of_shape(rule)?
+        return shape.targets
+    }
+    let type_val: Option<std.json.Value> = value_get(rule, "type")
+    fail Error { message: "[@umpire/json] Unknown rule type ${quoted_opt(type_val)}" }
+}
+
+priv fn rule_constraint(rule: std.json.Value) -> Constraint fails { Error } {
+    let rule_type: str = match value_get(rule, "type") {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+    if rule_type == "fairWhen" || rule_type == "check" {
+        return .Fair
+    }
+    if rule_type == "anyOf" {
+        let rules_val: std.json.Value = value_get(rule, "rules") ?? .Null
+        let rules: Vec<std.json.Value> = match value_items(rules_val) {
+            .Some(rs) => rs,
+            .None => Vec.new(),
+        }
+        let shape: CompositeShape = resolve_composite_shape("anyOf()", rules)?
+        return shape.constraint
+    }
+    if rule_type == "eitherOf" {
+        let shape: CompositeShape = resolve_either_of_shape(rule)?
+        return shape.constraint
+    }
+    .Enabled
+}
+
+priv fn resolve_composite_shape(
+    label: str,
+    rules: Vec<std.json.Value>,
+) -> CompositeShape fails { Error } {
+    if rules.len() == 0 {
+        fail Error { message: "[@umpire/json] $label requires at least one rule" }
+    }
+    let first_targets: Vec<str> = rule_targets(rules[0].clone())?
+    let expected: Vec<str> = unique_sorted(first_targets)
+    let constraint: Constraint = rule_constraint(rules[0].clone())?
+    for i in 1..rules.len() {
+        let current_targets: Vec<str> = rule_targets(rules[i].clone())?
+        let current: Vec<str> = unique_sorted(current_targets)
+        let same: bool = current.len() == expected.len()
+        if same {
+            for j in 0..current.len() {
+                if current[j] != expected[j] {
+                    same = false
+                }
+            }
+        }
+        if !same {
+            fail Error { message: "[@umpire/json] $label rules must target the same fields" }
+        }
+        let inner_constraint: Constraint = rule_constraint(rules[i].clone())?
+        if inner_constraint != constraint {
+            fail Error {
+                message: "[@umpire/json] $label cannot mix fairWhen rules with availability rules",
+            }
+        }
+    }
+    CompositeShape { targets: first_targets, constraint }
+}
+
+priv fn assert_rule_field(
+    field: str,
+    fields: std.OrderedMap<str, FieldDef>,
+    context: str,
+) -> () fails { Error } {
+    if !fields.contains(field) {
+        fail Error {
+            message: "[@umpire/json] Rule \"$context\" references unknown field \"$field\"",
+        }
+    }
+}
+
+priv fn validate_rule(
+    raw: std.json.Value,
+    fields: std.OrderedMap<str, FieldDef>,
+    conditions: std.OrderedMap<str, ConditionDef>,
+) -> () fails { Error } {
+    if value_entries(raw).is_none() {
+        fail Error { message: "[@umpire/json] Rule must be an object" }
+    }
+    let rule: std.json.Value = raw.clone()
+    validate_rule_shape(rule, fields)?
+    let rule_type: str = match value_get(rule, "type") {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+    if rule_type == "requires" {
+        let field: str = match value_get(rule, "field") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_rule_field(field, fields, "requires")?
+        if value_get(rule, "dependency").is_some() {
+            let dependency: str = match value_get(rule, "dependency") {
+                .Some(v) => value_as_str(v) ?? "",
+                .None => "",
+            }
+            assert_rule_field(dependency, fields, "requires")?
+            return
+        }
+        if value_get(rule, "dependencies").is_some() {
+            let deps_val: std.json.Value = value_get(rule, "dependencies") ?? .Null
+            let deps: Vec<std.json.Value> = match value_items(deps_val) {
+                .Some(xs) => xs,
+                .None => fail Error {
+                    message: "[@umpire/json] Rule \"requires\" dependencies must be an array",
+                },
+            }
+            if deps.len() == 0 {
+                fail Error {
+                    message: "[@umpire/json] \"requires\" rules with dependencies must include at least one entry",
+                }
+            }
+            for i in 0..deps.len() {
+                match value_as_str(deps[i].clone()) {
+                    .Some(dep_name) => assert_rule_field(dep_name, fields, "requires")?,
+                    .None => {
+                        let _e: Expr = compile_expr(deps[i].clone(), fields, conditions)?
+                    },
+                }
+            }
+            return
+        }
+        let _e: Expr = compile_expr(value_get(rule, "when") ?? .Null, fields, conditions)?
+        return
+    }
+    if rule_type == "enabledWhen" || rule_type == "fairWhen" {
+        let field: str = match value_get(rule, "field") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_rule_field(field, fields, rule_type)?
+        let _e: Expr = compile_expr(value_get(rule, "when") ?? .Null, fields, conditions)?
+        return
+    }
+    if rule_type == "disables" {
+        let targets_val: std.json.Value = value_get(rule, "targets") ?? .Null
+        let targets: Vec<std.json.Value> = match value_items(targets_val) {
+            .Some(xs) => xs,
+            .None => Vec.new(),
+        }
+        for i in 0..targets.len() {
+            assert_rule_field(value_as_str(targets[i].clone()) ?? "", fields, "disables")?
+        }
+        if value_get(rule, "source").is_some() {
+            let source: str = match value_get(rule, "source") {
+                .Some(v) => value_as_str(v) ?? "",
+                .None => "",
+            }
+            assert_rule_field(source, fields, "disables")?
+            return
+        }
+        let _e: Expr = compile_expr(value_get(rule, "when") ?? .Null, fields, conditions)?
+        return
+    }
+    if rule_type == "oneOf" {
+        let branches_val: std.json.Value = value_get(rule, "branches") ?? .Null
+        match value_entries(branches_val) {
+            .Some(branches) => {
+                for i in 0..branches.len() {
+                    let branch_fields: Vec<std.json.Value> = match value_items(branches[i].1.clone()) {
+                        .Some(fs) => fs,
+                        .None => Vec.new(),
+                    }
+                    for j in 0..branch_fields.len() {
+                        assert_rule_field(
+                            value_as_str(branch_fields[j].clone()) ?? "",
+                            fields,
+                            "oneOf",
+                        )?
+                    }
+                }
+            },
+            .None => fail Error {
+                message: "[@umpire/json] Rule \"oneOf\" branches must be an object",
+            },
+        }
+        return
+    }
+    if rule_type == "eitherOf" {
+        let branches_val: std.json.Value = value_get(rule, "branches") ?? .Null
+        match value_entries(branches_val) {
+            .Some(branches) => {
+                for i in 0..branches.len() {
+                    let branch_rules: Vec<std.json.Value> = match value_items(branches[i].1.clone()) {
+                        .Some(rs) => rs,
+                        .None => Vec.new(),
+                    }
+                    for j in 0..branch_rules.len() {
+                        validate_rule(branch_rules[j].clone(), fields, conditions)?
+                    }
+                }
+            },
+            .None => fail Error {
+                message: "[@umpire/json] Rule \"eitherOf\" branches must be an object",
+            },
+        }
+        let _shape: CompositeShape = resolve_either_of_shape(rule)?
+        return
+    }
+    if rule_type == "anyOf" {
+        let rules_val: std.json.Value = value_get(rule, "rules") ?? .Null
+        let rules: Vec<std.json.Value> = match value_items(rules_val) {
+            .Some(rs) => rs,
+            .None => Vec.new(),
+        }
+        for i in 0..rules.len() {
+            validate_rule(rules[i].clone(), fields, conditions)?
+        }
+        let _shape: CompositeShape = resolve_composite_shape("anyOf()", rules)?
+        return
+    }
+    if rule_type == "check" {
+        let field: str = match value_get(rule, "field") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        assert_rule_field(field, fields, "check")?
+        return
+    }
+    let type_val: Option<std.json.Value> = value_get(rule, "type")
+    fail Error { message: "[@umpire/json] Unknown rule type ${quoted_opt(type_val)}" }
+}
+
+priv fn validate_schema_object(root: std.json.Value) -> () fails { Error } {
+    if value_entries(root).is_none() {
+        fail Error { message: "[@umpire/json] Schema must be an object" }
+    }
+    let allowed: Vec<str> = ["version", "conditions", "fields", "rules", "validators", "excluded"]
+    assert_known_members(
+        root,
+        allowed,
+        "Schema has unknown members; expected version, conditions, fields, rules, validators, excluded",
+    )?
+
+    match value_get(root, "version") {
+        .None => fail Error {
+            message: "[@umpire/json] Schema must include a \"version\" field",
+        },
+        .Some(vv) => match vv {
+            .Number { value } => match parse_f64_opt(value.text) {
+                .Some(n) => if n != 1.0 {
+                    fail Error {
+                        message: "[@umpire/json] Unsupported schema version \"${format_json_number(n)}\"",
+                    }
+                },
+                .None => fail Error {
+                    message: "[@umpire/json] Unsupported schema version ${vv.encode()}",
+                },
+            },
+            _ => fail Error {
+                message: "[@umpire/json] Unsupported schema version ${vv.encode()}",
+            },
+        },
+    }
+
+    let fields_val: std.json.Value = match value_get(root, "fields") {
+        .Some(v) => v,
+        .None => fail Error {
+            message: "[@umpire/json] Schema must include a \"fields\" object",
+        },
+    }
+    if value_entries(fields_val).is_none() {
+        fail Error { message: "[@umpire/json] Schema must include a \"fields\" object" }
+    }
+
+    let rules_val: std.json.Value = match value_get(root, "rules") {
+        .Some(v) => v,
+        .None => fail Error {
+            message: "[@umpire/json] Schema must include a \"rules\" array",
+        },
+    }
+    if value_items(rules_val).is_none() {
+        fail Error { message: "[@umpire/json] Schema must include a \"rules\" array" }
+    }
+
+    match value_get(root, "validators") {
+        .Some(v) => if value_entries(v).is_none() {
+            fail Error {
+                message: "[@umpire/json] Schema \"validators\" must be an object when provided",
+            }
+        },
+        .None => (),
+    }
+    match value_get(root, "conditions") {
+        .Some(v) => if value_entries(v).is_none() {
+            fail Error {
+                message: "[@umpire/json] Schema \"conditions\" must be an object when provided",
+            }
+        },
+        .None => (),
+    }
+    match value_get(root, "excluded") {
+        .Some(v) => if value_items(v).is_none() {
+            fail Error {
+                message: "[@umpire/json] Schema \"excluded\" must be an array when provided",
+            }
+        },
+        .None => (),
+    }
+
+    let conditions: std.OrderedMap<str, ConditionDef> = std.OrderedMap.new()
+    match value_get(root, "conditions") {
+        .Some(cv) => match value_entries(cv) {
+            .Some(entries) => {
+                for i in 0..entries.len() {
+                    let name: str = entries[i].0.clone()
+                    let def: std.json.Value = entries[i].1.clone()
+                    validate_condition(name, def)?
+                    let def_type: str = match value_get(def, "type") {
+                        .Some(v) => value_as_str(v) ?? "",
+                        .None => "",
+                    }
+                    let desc: Option<str> = match value_get(def, "description") {
+                        .Some(v) => value_as_str(v),
+                        .None => .None,
+                    }
+                    conditions.insert(name, ConditionDef { def_type, description: desc })
+                }
+            },
+            .None => (),
+        },
+        .None => (),
+    }
+
+    let fields: std.OrderedMap<str, FieldDef> = std.OrderedMap.new()
+    match value_entries(fields_val) {
+        .Some(entries) => {
+            for i in 0..entries.len() {
+                let name: str = entries[i].0.clone()
+                let def: std.json.Value = entries[i].1.clone()
+                validate_field_def(name, def)?
+                fields.insert(name, field_def_from_object(def))
+            }
+        },
+        .None => (),
+    }
+
+    match value_items(rules_val) {
+        .Some(rules) => {
+            for i in 0..rules.len() {
+                validate_rule(rules[i].clone(), fields, conditions)?
+            }
+        },
+        .None => (),
+    }
+
+    match value_get(root, "validators") {
+        .Some(vv) => match value_entries(vv) {
+            .Some(entries) => {
+                for i in 0..entries.len() {
+                    validate_validator(entries[i].0.clone(), entries[i].1.clone(), fields)?
+                }
+            },
+            .None => (),
+        },
+        .None => (),
+    }
+
+    match value_get(root, "excluded") {
+        .Some(ev) => match value_items(ev) {
+            .Some(items) => {
+                for i in 0..items.len() {
+                    validate_excluded_rule(items[i].clone())?
+                }
+            },
+            .None => (),
+        },
+        .None => (),
+    }
+
+    if fields.len() == 0 {
+        fail Error { message: "[@umpire/json] Schema must include at least one field" }
+    }
+}
+
+/// Validates a decoded JSON schema without hydrating it.
+pub fn validate_schema(v: std.json.Value) -> () fails { Error } {
+    validate_schema_object(v)?
+}
+
+fn build_rule(
+    rule_obj: std.json.Value,
+    fields: std.OrderedMap<str, FieldDef>,
+    conditions: std.OrderedMap<str, ConditionDef>,
+) -> Rule fails { Error } {
+    let rule_type: str = match value_get(rule_obj, "type") {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+    let reason: Option<str> = match value_get(rule_obj, "reason") {
+        .Some(v) => .Some(value_as_str(v) ?? ""),
+        .None => .None,
+    }
+    let field: str = match value_get(rule_obj, "field") {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+
+    if rule_type == "requires" {
+        let deps: Vec<RequiresDep> = Vec.new()
+        if value_get(rule_obj, "dependency").is_some() {
+            let dep: str = match value_get(rule_obj, "dependency") {
+                .Some(v) => value_as_str(v) ?? "",
+                .None => "",
+            }
+            deps.push(.Field { name: dep })
+            return Rule.Requires { field, deps, form: .Dependency, reason }
+        }
+        if value_get(rule_obj, "dependencies").is_some() {
+            let deps_val: std.json.Value = value_get(rule_obj, "dependencies") ?? .Null
+            let items: Vec<std.json.Value> = match value_items(deps_val) {
+                .Some(xs) => xs,
+                .None => Vec.new(),
+            }
+            for i in 0..items.len() {
+                match value_as_str(items[i].clone()) {
+                    .Some(dep_name) => deps.push(.Field { name: dep_name }),
+                    .None => {
+                        let expr: Expr = compile_expr(items[i].clone(), fields, conditions)?
+                        deps.push(.Expr { expr })
+                    },
+                }
+            }
+            return Rule.Requires { field, deps, form: .Dependencies, reason }
+        }
+        let when_val: std.json.Value = value_get(rule_obj, "when") ?? .Null
+        let expr: Expr = compile_expr(when_val, fields, conditions)?
+        deps.push(.Expr { expr })
+        return Rule.Requires { field, deps, form: .When, reason }
+    }
+    if rule_type == "enabledWhen" {
+        let when_val: std.json.Value = value_get(rule_obj, "when") ?? .Null
+        let expr: Expr = compile_expr(when_val, fields, conditions)?
+        return Rule.EnabledWhen { field, when: expr, reason }
+    }
+    if rule_type == "fairWhen" {
+        let when_val: std.json.Value = value_get(rule_obj, "when") ?? .Null
+        let expr: Expr = compile_expr(when_val, fields, conditions)?
+        return Rule.FairWhen { field, when: expr, reason }
+    }
+    if rule_type == "disables" {
+        let targets_val: std.json.Value = value_get(rule_obj, "targets") ?? .Null
+        let target_items: Vec<std.json.Value> = match value_items(targets_val) {
+            .Some(xs) => xs,
+            .None => Vec.new(),
+        }
+        let targets: Vec<str> = Vec.with_capacity(target_items.len())
+        for i in 0..target_items.len() {
+            targets.push(value_as_str(target_items[i].clone()) ?? "")
+        }
+        if value_get(rule_obj, "source").is_some() {
+            let source: str = match value_get(rule_obj, "source") {
+                .Some(v) => value_as_str(v) ?? "",
+                .None => "",
+            }
+            return Rule.DisablesField { source, targets, reason }
+        }
+        let when_val: std.json.Value = value_get(rule_obj, "when") ?? .Null
+        let expr: Expr = compile_expr(when_val, fields, conditions)?
+        return Rule.DisablesWhen { when: expr, targets, reason }
+    }
+    if rule_type == "oneOf" {
+        let group: str = match value_get(rule_obj, "group") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        let branches_val: std.json.Value = value_get(rule_obj, "branches") ?? .Null
+        let branch_entries: Vec<(str, std.json.Value)> = match value_entries(branches_val) {
+            .Some(es) => es,
+            .None => Vec.new(),
+        }
+        let branches: Vec<NamedFields> = Vec.with_capacity(branch_entries.len())
+        let seen: Vec<str> = Vec.new()
+        for i in 0..branch_entries.len() {
+            let name: str = branch_entries[i].0.clone()
+            let field_items: Vec<std.json.Value> = match value_items(branch_entries[i].1.clone()) {
+                .Some(xs) => xs,
+                .None => Vec.new(),
+            }
+            let b_fields: Vec<str> = Vec.with_capacity(field_items.len())
+            for j in 0..field_items.len() {
+                let fname: str = value_as_str(field_items[j].clone()) ?? ""
+                if seen.contains(fname.clone()) {
+                    fail Error {
+                        message: "[@umpire/core] oneOf(\"$group\") field \"$fname\" appears in multiple branches",
+                    }
+                }
+                seen.push(fname.clone())
+                b_fields.push(fname)
+            }
+            branches.push(NamedFields { name, fields: b_fields })
+        }
+        return Rule.OneOf { group, branches, reason }
+    }
+    if rule_type == "anyOf" {
+        let rules_val: std.json.Value = value_get(rule_obj, "rules") ?? .Null
+        let items: Vec<std.json.Value> = match value_items(rules_val) {
+            .Some(xs) => xs,
+            .None => Vec.new(),
+        }
+        let inner: Vec<Rule> = Vec.with_capacity(items.len())
+        for i in 0..items.len() {
+            inner.push(build_rule(items[i].clone(), fields, conditions)?)
+        }
+        return Rule.AnyOf { inner }
+    }
+    if rule_type == "eitherOf" {
+        let group: str = match value_get(rule_obj, "group") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        let branches_val: std.json.Value = value_get(rule_obj, "branches") ?? .Null
+        let branch_entries: Vec<(str, std.json.Value)> = match value_entries(branches_val) {
+            .Some(es) => es,
+            .None => Vec.new(),
+        }
+        let branches: Vec<NamedRuleBranch> = Vec.with_capacity(branch_entries.len())
+        for i in 0..branch_entries.len() {
+            let name: str = branch_entries[i].0.clone()
+            let rule_items: Vec<std.json.Value> = match value_items(branch_entries[i].1.clone()) {
+                .Some(xs) => xs,
+                .None => Vec.new(),
+            }
+            let branch_rules: Vec<Rule> = Vec.with_capacity(rule_items.len())
+            for j in 0..rule_items.len() {
+                branch_rules.push(build_rule(rule_items[j].clone(), fields, conditions)?)
+            }
+            branches.push(NamedRuleBranch { name, rules: branch_rules })
+        }
+        return Rule.EitherOf { group, branches }
+    }
+    if rule_type == "check" {
+        let op_body: CheckOp = parse_check_op(rule_obj)?
+        return Rule.Check { field, op: op_body, reason }
+    }
+    let type_val: Option<std.json.Value> = value_get(rule_obj, "type")
+    fail Error { message: "[@umpire/json] Unknown rule type ${quoted_opt(type_val)}" }
+}
+
+/// Validates and hydrates a decoded JSON schema.
+pub fn schema_from_value(v: std.json.Value) -> Schema fails { Error } {
+    validate_schema_object(v)?
+    let root: std.json.Value = v.clone()
+
+    let fields: std.OrderedMap<str, FieldDef> = std.OrderedMap.new()
+    if value_get(root, "fields") is .Some(fv) {
+        match value_entries(fv) {
+            .Some(entries) => {
+                for i in 0..entries.len() {
+                    fields.insert(entries[i].0.clone(), field_def_from_object(entries[i].1.clone()))
+                }
+            },
+            .None => (),
+        }
+    }
+
+    let has_conditions: bool = value_get(root, "conditions").is_some()
+    let conditions: std.OrderedMap<str, ConditionDef> = std.OrderedMap.new()
+    if value_get(root, "conditions") is .Some(cv) {
+        match value_entries(cv) {
+            .Some(entries) => {
+                for i in 0..entries.len() {
+                    let name: str = entries[i].0.clone()
+                    let def: std.json.Value = entries[i].1.clone()
+                    let def_type: str = match value_get(def, "type") {
+                        .Some(x) => value_as_str(x) ?? "",
+                        .None => "",
+                    }
+                    let desc: Option<str> = match value_get(def, "description") {
+                        .Some(x) => value_as_str(x),
+                        .None => .None,
+                    }
+                    conditions.insert(name, ConditionDef { def_type, description: desc })
+                }
+            },
+            .None => (),
+        }
+    }
+
+    let rules: Vec<Rule> = Vec.new()
+    if value_get(root, "rules") is .Some(rv) {
+        match value_items(rv) {
+            .Some(items) => {
+                for i in 0..items.len() {
+                    let r: Rule = build_rule(items[i].clone(), fields, conditions)?
+                    rules.push(r)
+                }
+            },
+            .None => (),
+        }
+    }
+
+    let has_validators: bool = value_get(root, "validators").is_some()
+    let validators: std.OrderedMap<str, ValidatorEntry> = std.OrderedMap.new()
+    if value_get(root, "validators") is .Some(vv) {
+        match value_entries(vv) {
+            .Some(entries) => {
+                for i in 0..entries.len() {
+                    let field: str = entries[i].0.clone()
+                    let spec: std.json.Value = entries[i].1.clone()
+                    let op_body: CheckOp = parse_check_op(spec)?
+                    let err: Option<str> = match value_get(spec, "error") {
+                        .Some(x) => .Some(value_as_str(x) ?? ""),
+                        .None => .None,
+                    }
+                    validators.insert(field, ValidatorEntry { op: op_body, error: err })
+                }
+            },
+            .None => (),
+        }
+    }
+
+    let has_excluded: bool = value_get(root, "excluded").is_some()
+    let excluded: Vec<std.json.Value> = Vec.new()
+    let warnings: Vec<str> = Vec.new()
+    if value_get(root, "excluded") is .Some(ev) {
+        match value_items(ev) {
+            .Some(items) => {
+                for i in 0..items.len() {
+                    let entry: std.json.Value = items[i].clone()
+                    let rule_type: str = match value_get(entry, "type") {
+                        .Some(x) => value_as_str(x) ?? "",
+                        .None => "",
+                    }
+                    let desc: str = match value_get(entry, "description") {
+                        .Some(x) => value_as_str(x) ?? "",
+                        .None => "",
+                    }
+                    warnings.push("Excluded rule ${rule_type}: ${desc}")
+                    excluded.push(entry)
+                }
+            },
+            .None => (),
+        }
+    }
+
+    Schema {
+        fields,
+        rules,
+        validators,
+        conditions,
+        excluded,
+        warnings,
+        has_conditions,
+        has_validators,
+        has_excluded,
+    }
+}
+
+/// Validates and hydrates a schema from JSON text.
+pub fn parse_schema(text: str) -> Schema fails { Error } {
+    match (try std.json.Value.parse(text)) {
+        .Ok(v) => schema_from_value(v)?,
+        .Err(b) => fail Error { message: "Invalid JSON: ${b.format()}" },
+    }
+}

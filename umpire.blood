@@ -1,0 +1,207 @@
+namespace umpire
+
+/// The live evaluation engine: fields, rules, validators, and evaluation order.
+pub struct Engine {
+    priv fields: std.OrderedMap<str, FieldDef>,
+    priv field_order: Vec<str>,
+    priv rules: Vec<Rule>,
+    priv validators: std.OrderedMap<str, ValidatorEntry>,
+    priv topo_order: Vec<str>,
+}
+
+/// Builds an engine from field entries in declaration order, rules, and validators.
+pub fn Engine.new(
+    fields: Vec<FieldEntry>,
+    rules: Vec<Rule>,
+    validators: std.OrderedMap<str, ValidatorEntry>,
+) -> Engine fails { Error } {
+    let field_map: std.OrderedMap<str, FieldDef> = std.OrderedMap.new()
+    let field_order: Vec<str> = Vec.with_capacity(fields.len())
+    for i in 0..fields.len() {
+        let name: str = fields[i].name.clone()
+        if field_map.contains(name.clone()) {
+            fail Error { message: "[@umpire/core] Field \"$name\" is defined more than once" }
+        }
+        field_map.insert(name.clone(), fields[i].def.clone())
+        field_order.push(name)
+    }
+
+    let owned_rules: Vec<Rule> = rules.clone()
+    let owned_validators: std.OrderedMap<str, ValidatorEntry> = validators.clone()
+
+    for i in 0..owned_rules.len() {
+        let rule: Rule = owned_rules[i].clone()
+        let targets: Vec<str> = rule.targets()
+        for j in 0..targets.len() {
+            if !field_map.contains(targets[j].clone()) {
+                fail Error {
+                    message: "[@umpire/core] Unknown field \"${targets[j]}\" referenced by ${rule.kind_name()} rule",
+                }
+            }
+        }
+        let (ordering, _): (Vec<str>, Vec<str>) = rule.graph_sources()
+        for j in 0..ordering.len() {
+            if !field_map.contains(ordering[j].clone()) {
+                fail Error {
+                    message: "[@umpire/core] Unknown field \"${ordering[j]}\" referenced by ${rule.kind_name()} rule",
+                }
+            }
+        }
+    }
+
+    let vkeys: Vec<str> = owned_validators.keys()
+    for i in 0..vkeys.len() {
+        if !field_map.contains(vkeys[i].clone()) {
+            fail Error {
+                message: "[@umpire/core] Unknown field \"${vkeys[i]}\" referenced by validators",
+            }
+        }
+    }
+
+    let graph: Graph = build_graph(field_order, owned_rules)
+    detect_cycles(graph)?
+    let topo_order: Vec<str> = topological_sort(graph)?
+
+    Engine {
+        fields: field_map,
+        field_order,
+        rules: owned_rules,
+        validators: owned_validators,
+        topo_order,
+    }
+}
+
+/// Builds an engine from a hydrated schema.
+pub fn Engine.from_schema(s: Schema) -> Engine fails { Error } {
+    let entries: Vec<FieldEntry> = Vec.new()
+    let keys: Vec<str> = s.fields.keys()
+    for i in 0..keys.len() {
+        let name: str = keys[i].clone()
+        let def: FieldDef = s.fields.get_cloned(name.clone()) ?? FieldDef.new()
+        entries.push(FieldEntry { name, def })
+    }
+    Engine.new(entries, s.rules, s.validators)?
+}
+
+/// Evaluates every rule and returns per-field availability.
+pub fn Engine.check(
+    e: Engine,
+    values: std.OrderedMap<str, std.json.Value>,
+    conditions: std.OrderedMap<str, std.json.Value>,
+    prev: Option<std.OrderedMap<str, std.json.Value>>,
+) -> std.OrderedMap<str, FieldAvailability> fails { Error } {
+    let availability: std.OrderedMap<str, FieldAvailability> = evaluate(
+        e.fields, e.rules, e.topo_order, values, conditions, prev,
+    )?
+
+    for i in 0..e.field_order.len() {
+        let field: str = e.field_order[i].clone()
+        let entry_opt: Option<ValidatorEntry> = e.validators.get_cloned(field)
+        match entry_opt {
+            .Some(entry) => match availability.get_cloned(field) {
+                .Some(status) => {
+                    if status.enabled && status.satisfied {
+                        let value: std.json.Value = lookup_value(values, field)
+                        let valid: bool = entry.op.validate(value)
+                        let new_valid: Option<bool> = .Some(valid)
+                        let new_error: Option<str> = if valid {
+                            .None
+                        } else {
+                            match entry.error {
+                                .Some(msg) => if msg != "" { .Some(msg) } else { .None },
+                                .None => .None,
+                            }
+                        }
+                        availability.insert(field.clone(), FieldAvailability {
+                            enabled: status.enabled,
+                            satisfied: status.satisfied,
+                            fair: status.fair,
+                            required: status.required,
+                            reason: status.reason.clone(),
+                            reasons: status.reasons.clone(),
+                            valid: new_valid,
+                            error: new_error,
+                        })
+                    }
+                },
+                .None => (),
+            },
+            .None => (),
+        }
+    }
+
+    availability
+}
+
+/// Recommends fouls for a before to after availability transition.
+pub fn Engine.play(
+    e: Engine,
+    before: std.OrderedMap<str, FieldAvailability>,
+    after: std.OrderedMap<str, FieldAvailability>,
+    values: std.OrderedMap<str, std.json.Value>,
+) -> Vec<FoulRecommendation> {
+    let fouls: Vec<FoulRecommendation> = Vec.new()
+    for i in 0..e.field_order.len() {
+        let field: str = e.field_order[i].clone()
+        let before_opt: Option<FieldAvailability> = before.get_cloned(field.clone())
+        let after_opt: Option<FieldAvailability> = after.get_cloned(field.clone())
+        let bs: FieldAvailability = match before_opt {
+            .Some(x) => x,
+            .None => continue,
+        }
+        let afs: FieldAvailability = match after_opt {
+            .Some(x) => x,
+            .None => continue,
+        }
+        let disabled_transition: bool = bs.enabled && !afs.enabled
+        let foul_transition: bool = bs.fair && !afs.fair
+        if !disabled_transition && !foul_transition {
+            continue
+        }
+        if !afs.satisfied {
+            continue
+        }
+        let current: std.json.Value = lookup_value(values, field)
+        let def: FieldDef = e.fields.get_cloned(field.clone()) ?? FieldDef.new()
+        let suggested: std.json.Value = match def.default {
+            .Some(v) => v,
+            .None => .Null,
+        }
+        if json_eq(current, suggested) {
+            continue
+        }
+        let reason: str = match afs.reason {
+            .Some(r) => r,
+            .None => if disabled_transition { "field disabled" } else { "field fouled" },
+        }
+        fouls.push(FoulRecommendation {
+            field: field.clone(),
+            reason,
+            suggested_value: suggested,
+        })
+    }
+    fouls
+}
+
+/// Produces starting values from field defaults, with overrides applied.
+pub fn Engine.init(
+    e: Engine,
+    overrides: std.OrderedMap<str, std.json.Value>,
+) -> std.OrderedMap<str, std.json.Value> {
+    let values: std.OrderedMap<str, std.json.Value> = std.OrderedMap.new()
+    for i in 0..e.field_order.len() {
+        let field: str = e.field_order[i].clone()
+        match overrides.get_cloned(field.clone()) {
+            .Some(v) => values.insert(field.clone(), v),
+            .None => {
+                let def: FieldDef = e.fields.get_cloned(field.clone()) ?? FieldDef.new()
+                let v: std.json.Value = match def.default {
+                    .Some(d) => d,
+                    .None => .Null,
+                }
+                values.insert(field.clone(), v)
+            },
+        }
+    }
+    values
+}

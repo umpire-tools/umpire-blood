@@ -1,0 +1,107 @@
+namespace umpire
+
+/// How a field decides its value is empty.
+@derive(Copy, Eq, Show)
+pub enum EmptyStrategy {
+    Present
+    String
+    Number
+    Boolean
+    Array
+    Object
+}
+
+/// Parses an `isEmpty` strategy name.
+pub fn EmptyStrategy.from_name(name: str) -> Option<EmptyStrategy> {
+    if name == "present" { .Some(.Present) }
+    else if name == "string" { .Some(.String) }
+    else if name == "number" { .Some(.Number) }
+    else if name == "boolean" { .Some(.Boolean) }
+    else if name == "array" { .Some(.Array) }
+    else if name == "object" { .Some(.Object) }
+    else { .None }
+}
+
+/// The canonical `isEmpty` strategy name.
+pub fn EmptyStrategy.to_name(strategy: EmptyStrategy) -> str {
+    match strategy {
+        .Present => "present",
+        .String => "string",
+        .Number => "number",
+        .Boolean => "boolean",
+        .Array => "array",
+        .Object => "object",
+    }
+}
+
+/// Defines a field's structure and emptiness semantics.
+pub struct FieldDef {
+    pub required: bool
+    pub default: Option<std.json.Value>
+    pub is_empty: EmptyStrategy
+    /// Whether the schema carried an explicit `required` member.
+    pub required_present: bool
+    /// Whether the schema carried an explicit `isEmpty` member.
+    pub is_empty_present: bool
+}
+
+/// An empty field definition.
+pub fn FieldDef.new() -> FieldDef {
+    FieldDef {
+        required: false,
+        default: .None,
+        is_empty: .Present,
+        required_present: false,
+        is_empty_present: false,
+    }
+}
+
+/// Pairs an ordered field name with its definition.
+pub struct FieldEntry {
+    pub name: str
+    pub def: FieldDef
+}
+
+/// Per-field status produced by `Engine.check`.
+pub struct FieldAvailability {
+    pub enabled: bool
+    pub satisfied: bool
+    pub fair: bool
+    pub required: bool
+    pub reason: Option<str>
+    pub reasons: Vec<str>
+    pub valid: Option<bool>
+    pub error: Option<str>
+}
+
+/// Emits the JSON contract shape for a field status.
+pub fn FieldAvailability.to_value(fa: FieldAvailability) -> std.json.Value {
+    let b = std.json.object()
+    b.push("enabled", .Bool { value: fa.enabled })
+    b.push("satisfied", .Bool { value: fa.satisfied })
+    b.push("fair", .Bool { value: fa.fair })
+    b.push("required", .Bool { value: fa.required })
+    b.push("reason", match fa.reason {
+        .Some(r) => .Str { value: r.clone() },
+        .None => .Null,
+    })
+    let items: buf<std.json.Value> = std.buf.new()
+    for i in 0..fa.reasons.len() {
+        items.push(.Str { value: fa.reasons[i].clone() })
+    }
+    b.push("reasons", .List { items })
+    if fa.valid is .Some(v) {
+        b.push("valid", .Bool { value: v })
+    }
+    if fa.error is .Some(e) {
+        b.push("error", .Str { value: e.clone() })
+    }
+    b.finish()
+}
+
+/// A recommended value correction when a form state transition fouls a field.
+pub struct FoulRecommendation {
+    pub field: str
+    pub reason: str
+    pub suggested_value: std.json.Value
+}

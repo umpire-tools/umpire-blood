@@ -1,0 +1,7 @@
+namespace umpire
+
+/// An Umpire schema validation or runtime evaluation error.
+@derive(std.Show)
+pub struct Error {
+    pub message: str
+}

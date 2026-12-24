@@ -1,0 +1,85 @@
+namespace umpire
+
+/// Evaluates all rules over the fields in topological order: gate rules first,
+/// fair rules only for still-enabled fields.
+pub fn evaluate(
+    fields: std.OrderedMap<str, FieldDef>,
+    rules: Vec<Rule>,
+    topo_order: Vec<str>,
+    values: std.OrderedMap<str, std.json.Value>,
+    conditions: std.OrderedMap<str, std.json.Value>,
+    prev: Option<std.OrderedMap<str, std.json.Value>>,
+) -> std.OrderedMap<str, FieldAvailability> fails { Error } {
+    let availability: std.OrderedMap<str, FieldAvailability> = std.OrderedMap.new()
+
+    for fi in 0..topo_order.len() {
+        let field: str = topo_order[fi].clone()
+        let reasons: Vec<str> = Vec.new()
+        let enabled = true
+        let fair = true
+        let reason: str = ""
+
+        for ri in 0..rules.len() {
+            let rule: Rule = rules[ri].clone()
+            if rule.constraint() != .Enabled {
+                continue
+            }
+            if !rule.targets().contains(field) {
+                continue
+            }
+            let result: RuleEvaluation = evaluate_rule(
+                rule, field, fields, values, conditions, prev, availability,
+            )?
+            if result.enabled {
+                continue
+            }
+            enabled = false
+            if reason == "" {
+                reason = result.reason.clone()
+            }
+            append_composite_failure_reasons(result, mut reasons)
+        }
+
+        if enabled {
+            for ri in 0..rules.len() {
+                let rule: Rule = rules[ri].clone()
+                if rule.constraint() != .Fair {
+                    continue
+                }
+                if !rule.targets().contains(field) {
+                    continue
+                }
+                let result: RuleEvaluation = evaluate_rule(
+                    rule, field, fields, values, conditions, prev, availability,
+                )?
+                let fair_ok: bool = match result.fair {
+                    .None => true,
+                    .Some(ok) => ok,
+                }
+                if fair_ok {
+                    continue
+                }
+                fair = false
+                if reason == "" {
+                    reason = result.reason.clone()
+                }
+                append_composite_failure_reasons(result, mut reasons)
+            }
+        }
+
+        let def: FieldDef = fields.get_cloned(field) ?? FieldDef.new()
+        let satisfied: bool = is_satisfied(lookup_value(values, field), def)
+        availability.insert(field.clone(), FieldAvailability {
+            enabled,
+            satisfied,
+            fair,
+            required: enabled && def.required,
+            reason: if reason == "" { .None } else { .Some(reason.clone()) },
+            reasons,
+            valid: .None,
+            error: .None,
+        })
+    }
+
+    availability
+}

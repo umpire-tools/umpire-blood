@@ -1,0 +1,263 @@
+namespace umpire
+
+/// A named portable validation check.
+pub enum CheckOp {
+    Email
+    Url
+    Matches { pattern: str }
+    MinLength { value: f64 }
+    MaxLength { value: f64 }
+    Min { value: f64 }
+    Max { value: f64 }
+    Range { min: f64, max: f64 }
+    Integer
+}
+
+/// The portable `email` check.
+pub fn email() -> CheckOp { .Email }
+
+/// The portable `url` check.
+pub fn url() -> CheckOp { .Url }
+
+/// The portable `matches` check, rejecting an invalid regex pattern immediately.
+pub fn matches(pattern: str) -> CheckOp fails { Error } {
+    let _m: regex.Matcher = compile_pattern(pattern)?
+    .Matches { pattern: pattern.clone() }
+}
+
+/// The portable `minLength` check.
+pub fn min_length(min: f64) -> CheckOp { .MinLength { value: min } }
+
+/// The portable `maxLength` check.
+pub fn max_length(max: f64) -> CheckOp { .MaxLength { value: max } }
+
+/// The portable `min` check.
+pub fn min(min: f64) -> CheckOp { .Min { value: min } }
+
+/// The portable `max` check.
+pub fn max(max: f64) -> CheckOp { .Max { value: max } }
+
+/// The portable `range` check.
+pub fn range(min: f64, max: f64) -> CheckOp { .Range { min: min, max: max } }
+
+/// The portable `integer` check.
+pub fn integer() -> CheckOp { .Integer }
+
+/// The check's portable op name.
+pub fn CheckOp.name(op: CheckOp) -> str {
+    match op {
+        .Email => "email",
+        .Url => "url",
+        .Matches { .. } => "matches",
+        .MinLength { .. } => "minLength",
+        .MaxLength { .. } => "maxLength",
+        .Min { .. } => "min",
+        .Max { .. } => "max",
+        .Range { .. } => "range",
+        .Integer => "integer",
+    }
+}
+
+/// The check's default failure message.
+pub fn CheckOp.reason(op: CheckOp) -> str {
+    match op {
+        .Email => "Must be a valid email address",
+        .Url => "Must be a valid URL",
+        .Matches { .. } => "Must match the required format",
+        .MinLength { value } => "Must be at least ${format_json_number(value)} characters",
+        .MaxLength { value } => "Must be ${format_json_number(value)} characters or fewer",
+        .Min { value } => "Must be at least ${format_json_number(value)}",
+        .Max { value } => "Must be ${format_json_number(value)} or less",
+        .Range { min, max } => "Must be between ${format_json_number(min)} and ${format_json_number(max)}",
+        .Integer => "Must be a whole number",
+    }
+}
+
+/// Serializes a check's flat spec members (`op` plus parameters).
+pub fn CheckOp.to_members(op: CheckOp) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = Vec.new()
+    out.push(("op", .Str { value: op.name() }))
+    match op {
+        .Email | .Url | .Integer => (),
+        .Matches { pattern } => out.push(("pattern", .Str { value: pattern.clone() })),
+        .MinLength { value } | .MaxLength { value } | .Min { value } | .Max { value } => {
+            out.push(("value", std.json.Value.from_f64(value)))
+        },
+        .Range { min, max } => {
+            out.push(("min", std.json.Value.from_f64(min)))
+            out.push(("max", std.json.Value.from_f64(max)))
+        },
+    }
+    out
+}
+
+/// Evaluates the check over a JSON value.
+pub fn CheckOp.validate(op: CheckOp, value: std.json.Value) -> bool {
+    match op {
+        .Email => valid_email(value),
+        .Url => valid_url(value),
+        .Matches { pattern } => match value {
+            .Str { value: s } => match (try regex.Matcher.compile(pattern, regex.CompileOptions {})) {
+                .Ok(m) => regex.is_match(m, s),
+                .Err(regex.Refused { .. }) => false,
+            },
+            _ => false,
+        },
+        .MinLength { value: bound } => length_of(value) >= bound,
+        .MaxLength { value: bound } => is_length_like(value) && length_of(value) <= bound,
+        .Min { value: bound } => match value_as_f64(value) {
+            .Some(n) => n >= bound,
+            .None => false,
+        },
+        .Max { value: bound } => match value_as_f64(value) {
+            .Some(n) => n <= bound,
+            .None => false,
+        },
+        .Range { min, max } => match value_as_f64(value) {
+            .Some(n) => n >= min && n <= max,
+            .None => false,
+        },
+        .Integer => match value_as_f64(value) {
+            .Some(n) => n == std.f64.trunc(n),
+            .None => false,
+        },
+    }
+}
+
+/// Builds a check from a flat spec object (`op` plus parameters).
+pub fn parse_check_op(spec: std.json.Value) -> CheckOp fails { Error } {
+    let op_name: str = match value_get(spec, "op") {
+        .Some(v) => value_as_str(v) ?? "",
+        .None => "",
+    }
+    if op_name == "email" { .Email }
+    else if op_name == "url" { .Url }
+    else if op_name == "matches" {
+        let pattern = require_string(spec, "pattern")?
+        matches(pattern)?
+    } else if op_name == "minLength" {
+        min_length(require_number(spec, "value")?)
+    } else if op_name == "maxLength" {
+        max_length(require_number(spec, "value")?)
+    } else if op_name == "min" {
+        min(require_number(spec, "value")?)
+    } else if op_name == "max" {
+        max(require_number(spec, "value")?)
+    } else if op_name == "range" {
+        let lo = require_number(spec, "min")?
+        let hi = require_number(spec, "max")?
+        range(lo, hi)
+    } else if op_name == "integer" {
+        .Integer
+    } else {
+        fail Error { message: "unknown check op: \"$op_name\"" }
+    }
+}
+
+priv fn require_string(spec: std.json.Value, key: str) -> str fails { Error } {
+    match value_get(spec, key) {
+        .Some(v) => match value_as_str(v) {
+            .Some(s) => s,
+            .None => fail Error { message: "\"$key\" must be a string" },
+        },
+        .None => fail Error { message: "\"$key\" must be a string" },
+    }
+}
+
+priv fn require_number(spec: std.json.Value, key: str) -> f64 fails { Error } {
+    match value_get(spec, key) {
+        .Some(v) => match value_as_f64(v) {
+            .Some(n) => n,
+            .None => fail Error { message: "\"$key\" must be a number" },
+        },
+        .None => fail Error { message: "\"$key\" must be a number" },
+    }
+}
+
+priv fn compile_pattern(pattern: str) -> regex.Matcher fails { Error } {
+    match (try regex.Matcher.compile(pattern, regex.CompileOptions {})) {
+        .Ok(m) => m,
+        .Err(regex.Refused { why, .. }) => fail Error {
+            message: "[@umpire/json] Invalid regex pattern \"$pattern\": $why",
+        },
+    }
+}
+
+const EMAIL_PATTERN: str = r"^([A-Za-z0-9_'+\-.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$"
+
+priv fn valid_email(value: std.json.Value) -> bool {
+    match value {
+        .Str { value: s } => {
+            if s.len() == 0 {
+                return false
+            }
+            if s.starts_with(".") || s.contains("..") {
+                return false
+            }
+            match (try regex.Matcher.compile(EMAIL_PATTERN, regex.CompileOptions {})) {
+                .Ok(m) => regex.is_match(m, s),
+                .Err(regex.Refused { .. }) => false,
+            }
+        },
+        _ => false,
+    }
+}
+
+priv fn has_url_scheme(s: str) -> bool {
+    let n: u64 = s.len()
+    if n == 0 {
+        return false
+    }
+    let first: u8 = s.byte(0)
+    let is_alpha: bool = (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z')
+    if !is_alpha {
+        return false
+    }
+    for i in 1..n {
+        let c: u8 = s.byte(i)
+        if c == ':' {
+            return true
+        }
+        let is_digit: bool = c >= '0' && c <= '9'
+        let ok: bool = is_digit
+            || (c >= 'A' && c <= 'Z')
+            || (c >= 'a' && c <= 'z')
+            || c == '+'
+            || c == '-'
+            || c == '.'
+        if !ok {
+            return false
+        }
+    }
+    false
+}
+
+priv fn valid_url(value: std.json.Value) -> bool {
+    match value {
+        .Str { value: s } => {
+            if !has_url_scheme(s) {
+                return false
+            }
+            match (try std.url.parse(s)) {
+                .Ok(_) => true,
+                .Err(std.Malformed { .. }) => false,
+            }
+        },
+        _ => false,
+    }
+}
+
+priv fn is_length_like(value: std.json.Value) -> bool {
+    match value {
+        .Str { .. } | .List { .. } => true,
+        _ => false,
+    }
+}
+
+priv fn length_of(value: std.json.Value) -> f64 {
+    match value {
+        .Str { value: s } => s.len().to_f64(),
+        .List { items } => items.len().to_f64(),
+        _ => -1.0,
+    }
+}
