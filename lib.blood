@@ -1,0 +1,9 @@
+namespace umpire
+
+pub fn greet() -> str {
+    "hello from umpire\n"
+}
+
+test "greets" {
+    assert greet() == "hello from umpire\n"
+}
