@@ -713,3 +713,21 @@ test "random entropy failure surfaces through schema, engine, and evaluate" {
         assert evaluate_message.contains("unable to seed a secure map key")
     }
 }
+
+test "schema and engine keep declaration order" {
+    let schema_json = "{\"version\":1,\"conditions\":{\"zone\":{\"type\":\"string\"},\"band\":{\"type\":\"number\"}},\"fields\":{\"zeta\":{},\"alpha\":{},\"mid\":{}},\"rules\":[],\"validators\":{\"mid\":{\"op\":\"email\"},\"zeta\":{\"op\":\"url\"}}}"
+    provide { std.sys.Random.Fixed } {
+        let schema = parse_schema(schema_json)?
+        let first: str = Schema.to_value(schema.clone()).encode()
+        assert first.contains("\"conditions\":{\"zone\":{\"type\":\"string\"},\"band\":{\"type\":\"number\"}}")
+        assert first.contains("\"fields\":{\"zeta\":{},\"alpha\":{},\"mid\":{}}")
+        assert first.contains("\"validators\":{\"mid\":{\"op\":\"email\"},\"zeta\":{\"op\":\"url\"}}")
+        assert Schema.to_value(schema.clone()).encode() == first
+        let engine = Engine.from_schema(schema)?
+        let values = engine.init(empty_values())
+        let keys = values.keys()
+        assert keys[0] == "zeta"
+        assert keys[1] == "alpha"
+        assert keys[2] == "mid"
+    }
+}
