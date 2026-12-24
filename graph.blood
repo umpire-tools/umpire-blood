@@ -155,8 +155,10 @@ priv fn topological_sort(g: Graph) -> Vec<str> fails { Error } {
     }
 
     let result: Vec<str> = Vec.new()
-    let index: u64 = 0
-    while index < queue.len() {
+    loop (index: u64 = 0) {
+        if index >= queue.len() {
+            break
+        }
         let node: str = queue[index].clone()
         result.push(node.clone())
         match node_index(g.nodes, node) {
@@ -176,7 +178,7 @@ priv fn topological_sort(g: Graph) -> Vec<str> fails { Error } {
             },
             .None => (),
         }
-        index += 1
+        continue(index + 1)
     }
 
     if result.len() != n {

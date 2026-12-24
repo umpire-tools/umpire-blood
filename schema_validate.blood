@@ -43,7 +43,7 @@ priv fn assert_known_members(
 }
 
 priv fn assert_string(v: std.json.Value, context: str) -> () fails { Error } {
-    if value_as_str(v).is_none() {
+    if std.json.Value.as_str(v).is_none() {
         fail Error { message: "[@umpire/json] $context must be a string" }
     }
 }
@@ -84,7 +84,7 @@ priv fn assert_string_array(v: std.json.Value, context: str) -> () fails { Error
     match value_items(v) {
         .Some(items) => {
             for i in 0..items.len() {
-                if value_as_str(items[i]).is_none() {
+                if std.json.Value.as_str(items[i]).is_none() {
                     fail Error {
                         message: "[@umpire/json] $context must be an array of strings",
                     }
@@ -100,7 +100,7 @@ priv fn assert_string_array(v: std.json.Value, context: str) -> () fails { Error
 priv fn assert_membership_field(
     op: str,
     field: str,
-    fields: std.OrderedMap<str, FieldDef>,
+    fields: std.SecureMap<str, FieldDef>,
 ) -> () fails { Error } {
     if !fields.contains(field) {
         return
@@ -136,7 +136,7 @@ priv fn validate_condition(name: str, def: std.json.Value) -> () fails { Error }
     let allowed: Vec<str> = ["type", "description"]
     assert_known_members(def, allowed, "condition definition")?
     let type_str: str = match value_get(def, "type") {
-        .Some(v) => value_as_str(v) ?? "",
+        .Some(v) => std.json.Value.as_str(v) ?? "",
         .None => "",
     }
     if !is_condition_type(type_str) {
@@ -145,7 +145,7 @@ priv fn validate_condition(name: str, def: std.json.Value) -> () fails { Error }
         }
     }
     match value_get(def, "description") {
-        .Some(d) => if value_as_str(d).is_none() {
+        .Some(d) => if std.json.Value.as_str(d).is_none() {
             fail Error {
                 message: "[@umpire/json] condition \"$name\" description must be a string when provided",
             }
@@ -154,16 +154,16 @@ priv fn validate_condition(name: str, def: std.json.Value) -> () fails { Error }
     }
 }
 
-fn field_def_from_object(def_obj: std.json.Value) -> FieldDef {
+priv fn field_def_from_object(def_obj: std.json.Value) -> FieldDef {
     let required_present: bool = value_get(def_obj, "required").is_some()
     let required: bool = match value_get(def_obj, "required") {
-        .Some(v) => value_as_bool(v) ?? false,
+        .Some(v) => std.json.Value.as_bool(v) ?? false,
         .None => false,
     }
     let default_opt: Option<std.json.Value> = value_get(def_obj, "default")
     let is_empty_present: bool = value_get(def_obj, "isEmpty").is_some()
     let is_empty: EmptyStrategy = match value_get(def_obj, "isEmpty") {
-        .Some(v) => match value_as_str(v) {
+        .Some(v) => match std.json.Value.as_str(v) {
             .Some(s) => EmptyStrategy.from_name(s) ?? .Present,
             .None => .Present,
         },
@@ -187,7 +187,7 @@ priv fn validate_field_def(name: str, def: std.json.Value) -> () fails { Error }
     let allowed: Vec<str> = ["required", "default", "isEmpty"]
     assert_known_members(def, allowed, "field definition")?
     match value_get(def, "required") {
-        .Some(v) => if value_as_bool(v).is_none() {
+        .Some(v) => if std.json.Value.as_bool(v).is_none() {
             fail Error {
                 message: "[@umpire/json] Field \"$name\" required must be a boolean when provided",
             }
@@ -203,7 +203,7 @@ priv fn validate_field_def(name: str, def: std.json.Value) -> () fails { Error }
         .None => (),
     }
     match value_get(def, "isEmpty") {
-        .Some(v) => match value_as_str(v) {
+        .Some(v) => match std.json.Value.as_str(v) {
             .Some(s) => if !is_empty_strategy_name(s) {
                 fail Error {
                     message: "[@umpire/json] Unknown isEmpty strategy \"$s\"",
@@ -222,7 +222,7 @@ priv fn validate_field_def(name: str, def: std.json.Value) -> () fails { Error }
 
 priv fn validator_spec_members_for_op(op: Option<std.json.Value>) -> Vec<str> {
     let op_name: str = match op {
-        .Some(v) => value_as_str(v) ?? "",
+        .Some(v) => std.json.Value.as_str(v) ?? "",
         .None => "",
     }
     let allowed: Vec<str> = if op_name == "email" || op_name == "url" || op_name == "integer" {
@@ -242,7 +242,7 @@ priv fn validator_spec_members_for_op(op: Option<std.json.Value>) -> Vec<str> {
 priv fn assert_valid_validator_spec(spec: std.json.Value) -> () fails { Error } {
     let op_val: Option<std.json.Value> = value_get(spec, "op")
     let op_name: str = match op_val {
-        .Some(v) => value_as_str(v) ?? "",
+        .Some(v) => std.json.Value.as_str(v) ?? "",
         .None => "",
     }
     if op_name == "email" || op_name == "url" || op_name == "integer" {
@@ -250,7 +250,7 @@ priv fn assert_valid_validator_spec(spec: std.json.Value) -> () fails { Error } 
     }
     if op_name == "matches" {
         let pattern: str = match value_get(spec, "pattern") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         let _op: CheckOp = matches(pattern)?
@@ -305,7 +305,7 @@ priv fn validate_validator_spec_members(
 
     let op_val: Option<std.json.Value> = value_get(spec, "op")
     let op_name: str = match op_val {
-        .Some(v) => value_as_str(v) ?? "",
+        .Some(v) => std.json.Value.as_str(v) ?? "",
         .None => "",
     }
     if op_name == "email" || op_name == "url" || op_name == "integer" {
@@ -326,7 +326,7 @@ priv fn validate_validator_spec_members(
 priv fn validate_validator(
     field: str,
     validator: std.json.Value,
-    fields: std.OrderedMap<str, FieldDef>,
+    fields: std.SecureMap<str, FieldDef>,
 ) -> () fails { Error } {
     if !fields.contains(field) {
         fail Error {
@@ -341,7 +341,7 @@ priv fn validate_validator(
     let extra: Vec<str> = ["error"]
     validate_validator_spec_members(validator, extra)?
     match value_get(validator, "error") {
-        .Some(v) => if value_as_str(v).is_none() {
+        .Some(v) => if std.json.Value.as_str(v).is_none() {
             fail Error {
                 message: "[@umpire/json] Validator for field \"$field\" must use a string error when provided",
             }
@@ -357,7 +357,7 @@ priv fn validate_excluded_rule(rule: std.json.Value) -> () fails { Error } {
     let allowed: Vec<str> = ["type", "field", "description", "key", "signature"]
     assert_known_members(rule, allowed, "Excluded rule")?
     let type_str: str = match value_get(rule, "type") {
-        .Some(v) => value_as_str(v) ?? "",
+        .Some(v) => std.json.Value.as_str(v) ?? "",
         .None => "",
     }
     if type_str == "" {
@@ -366,7 +366,7 @@ priv fn validate_excluded_rule(rule: std.json.Value) -> () fails { Error } {
         }
     }
     match value_get(rule, "field") {
-        .Some(v) => if value_as_str(v).is_none() {
+        .Some(v) => if std.json.Value.as_str(v).is_none() {
             fail Error {
                 message: "[@umpire/json] Excluded rule field must be a string when provided",
             }
@@ -374,7 +374,7 @@ priv fn validate_excluded_rule(rule: std.json.Value) -> () fails { Error } {
         .None => (),
     }
     let desc_str: str = match value_get(rule, "description") {
-        .Some(v) => value_as_str(v) ?? "",
+        .Some(v) => std.json.Value.as_str(v) ?? "",
         .None => "",
     }
     if desc_str == "" {
@@ -383,7 +383,7 @@ priv fn validate_excluded_rule(rule: std.json.Value) -> () fails { Error } {
         }
     }
     match value_get(rule, "key") {
-        .Some(v) => if value_as_str(v).is_none() {
+        .Some(v) => if std.json.Value.as_str(v).is_none() {
             fail Error {
                 message: "[@umpire/json] Excluded rule key must be a string when provided",
             }
@@ -391,7 +391,7 @@ priv fn validate_excluded_rule(rule: std.json.Value) -> () fails { Error } {
         .None => (),
     }
     match value_get(rule, "signature") {
-        .Some(v) => if value_as_str(v).is_none() {
+        .Some(v) => if std.json.Value.as_str(v).is_none() {
             fail Error {
                 message: "[@umpire/json] Excluded rule signature must be a string when provided",
             }
@@ -402,14 +402,14 @@ priv fn validate_excluded_rule(rule: std.json.Value) -> () fails { Error } {
 
 priv fn validate_expression(
     raw: std.json.Value,
-    fields: std.OrderedMap<str, FieldDef>,
+    fields: std.SecureMap<str, FieldDef>,
 ) -> () fails { Error } {
     if value_entries(raw).is_none() {
         fail Error { message: "[@umpire/json] Expression must be an object" }
     }
     let op_val: Option<std.json.Value> = value_get(raw, "op")
     let op: str = match op_val {
-        .Some(v) => value_as_str(v) ?? "",
+        .Some(v) => std.json.Value.as_str(v) ?? "",
         .None => "",
     }
 
@@ -444,7 +444,7 @@ priv fn validate_expression(
         assert_string(value_get(raw, "field") ?? .Null, "Expression \"$op\" field")?
         assert_primitive_array(value_get(raw, "values") ?? .Null, "Expression \"$op\" values")?
         let field_name: str = match value_get(raw, "field") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_membership_field(op, field_name, fields)?
@@ -463,7 +463,7 @@ priv fn validate_expression(
             },
         }
         let field_name: str = match value_get(raw, "field") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_membership_field(op, field_name, fields)?
@@ -500,7 +500,7 @@ priv fn validate_expression(
         assert_string(value_get(raw, "field") ?? .Null, "Expression \"fieldInCond\" field")?
         assert_string(value_get(raw, "condition") ?? .Null, "Expression \"fieldInCond\" condition")?
         let field_name: str = match value_get(raw, "field") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_membership_field(op, field_name, fields)?
@@ -553,7 +553,7 @@ priv fn validate_expression(
 priv fn assert_expr_field(
     field: str,
     op: str,
-    fields: std.OrderedMap<str, FieldDef>,
+    fields: std.SecureMap<str, FieldDef>,
 ) -> () fails { Error } {
     if !fields.contains(field) {
         fail Error {
@@ -565,7 +565,7 @@ priv fn assert_expr_field(
 priv fn assert_condition_declared(
     condition: str,
     op: str,
-    conditions: std.OrderedMap<str, ConditionDef>,
+    conditions: std.SecureMap<str, ConditionDef>,
 ) -> () fails { Error } {
     if !conditions.contains(condition) {
         fail Error {
@@ -574,23 +574,23 @@ priv fn assert_condition_declared(
     }
 }
 
-fn compile_expr(
+priv fn compile_expr(
     raw: std.json.Value,
-    fields: std.OrderedMap<str, FieldDef>,
-    conditions: std.OrderedMap<str, ConditionDef>,
+    fields: std.SecureMap<str, FieldDef>,
+    conditions: std.SecureMap<str, ConditionDef>,
 ) -> Expr fails { Error } {
     if value_entries(raw).is_none() {
         fail Error { message: "[@umpire/dsl] Expression must be an object" }
     }
     let op_val: Option<std.json.Value> = value_get(raw, "op")
     let op: str = match op_val {
-        .Some(v) => value_as_str(v) ?? "",
+        .Some(v) => std.json.Value.as_str(v) ?? "",
         .None => "",
     }
 
     if op == "eq" || op == "neq" {
         let field: str = match value_get(raw, "field") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_expr_field(field, op, fields)?
@@ -608,7 +608,7 @@ fn compile_expr(
     }
     if op == "gt" || op == "gte" || op == "lt" || op == "lte" {
         let field: str = match value_get(raw, "field") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_expr_field(field, op, fields)?
@@ -625,7 +625,7 @@ fn compile_expr(
     }
     if op == "present" || op == "absent" || op == "truthy" || op == "falsy" {
         let field: str = match value_get(raw, "field") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_expr_field(field, op, fields)?
@@ -636,7 +636,7 @@ fn compile_expr(
     }
     if op == "in" || op == "notIn" {
         let field: str = match value_get(raw, "field") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_expr_field(field, op, fields)?
@@ -659,7 +659,7 @@ fn compile_expr(
     }
     if op == "contains" {
         let field: str = match value_get(raw, "field") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_expr_field(field, op, fields)?
@@ -673,12 +673,12 @@ fn compile_expr(
     }
     if op == "fieldInCond" {
         let field: str = match value_get(raw, "field") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_expr_field(field, op, fields)?
         let condition: str = match value_get(raw, "condition") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_condition_declared(condition, op, conditions)?
@@ -695,7 +695,7 @@ fn compile_expr(
     }
     if op == "cond" {
         let condition: str = match value_get(raw, "condition") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_condition_declared(condition, op, conditions)?
@@ -703,7 +703,7 @@ fn compile_expr(
     }
     if op == "condEq" {
         let condition: str = match value_get(raw, "condition") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_condition_declared(condition, op, conditions)?
@@ -717,7 +717,7 @@ fn compile_expr(
     }
     if op == "condIn" {
         let condition: str = match value_get(raw, "condition") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_condition_declared(condition, op, conditions)?
@@ -776,7 +776,7 @@ fn compile_expr(
     }
     if op == "check" {
         let field: str = match value_get(raw, "field") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_expr_field(field, op, fields)?
@@ -792,7 +792,7 @@ fn compile_expr(
 priv fn validate_rule_members(rule: std.json.Value) -> () fails { Error } {
     let type_val: Option<std.json.Value> = value_get(rule, "type")
     let rule_type: str = match type_val {
-        .Some(v) => value_as_str(v) ?? "",
+        .Some(v) => std.json.Value.as_str(v) ?? "",
         .None => "",
     }
     if rule_type == "requires" {
@@ -844,7 +844,7 @@ priv fn validate_rule_members(rule: std.json.Value) -> () fails { Error } {
 
 priv fn validate_rule_shape(
     rule: std.json.Value,
-    fields: std.OrderedMap<str, FieldDef>,
+    fields: std.SecureMap<str, FieldDef>,
 ) -> () fails { Error } {
     validate_rule_members(rule)?
     match value_get(rule, "reason") {
@@ -852,7 +852,7 @@ priv fn validate_rule_shape(
         .None => (),
     }
     let rule_type: str = match value_get(rule, "type") {
-        .Some(v) => value_as_str(v) ?? "",
+        .Some(v) => std.json.Value.as_str(v) ?? "",
         .None => "",
     }
     if rule_type == "requires" {
@@ -869,7 +869,7 @@ priv fn validate_rule_shape(
             match value_items(deps_val) {
                 .Some(deps) => {
                     for i in 0..deps.len() {
-                        if value_as_str(deps[i]).is_some() {
+                        if std.json.Value.as_str(deps[i]).is_some() {
                             continue
                         }
                         validate_expression(deps[i].clone(), fields)?
@@ -965,14 +965,14 @@ priv fn unique_sorted(items: Vec<str>) -> Vec<str> {
     out
 }
 
-pub struct CompositeShape {
+priv struct CompositeShape {
     pub targets: Vec<str>,
     pub constraint: Constraint,
 }
 
 priv fn resolve_either_of_shape(rule: std.json.Value) -> CompositeShape fails { Error } {
     let group: str = match value_get(rule, "group") {
-        .Some(v) => value_as_str(v) ?? "",
+        .Some(v) => std.json.Value.as_str(v) ?? "",
         .None => "",
     }
     let branches_val: std.json.Value = value_get(rule, "branches") ?? .Null
@@ -1010,12 +1010,12 @@ priv fn resolve_either_of_shape(rule: std.json.Value) -> CompositeShape fails { 
 
 priv fn resolve_rule_shape(rule: std.json.Value) -> CompositeShape fails { Error } {
     let rule_type: str = match value_get(rule, "type") {
-        .Some(v) => value_as_str(v) ?? "",
+        .Some(v) => std.json.Value.as_str(v) ?? "",
         .None => "",
     }
     if rule_type == "requires" || rule_type == "enabledWhen" || rule_type == "fairWhen" || rule_type == "check" {
         let field: str = match value_get(rule, "field") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         let targets: Vec<str> = Vec.new()
@@ -1033,7 +1033,7 @@ priv fn resolve_rule_shape(rule: std.json.Value) -> CompositeShape fails { Error
             .Some(v) => match value_items(v) {
                 .Some(items) => {
                     for i in 0..items.len() {
-                        targets.push(value_as_str(items[i].clone()) ?? "")
+                        targets.push(std.json.Value.as_str(items[i].clone()) ?? "")
                     }
                 },
                 .None => (),
@@ -1058,7 +1058,7 @@ priv fn resolve_rule_shape(rule: std.json.Value) -> CompositeShape fails { Error
                 .None => Vec.new(),
             }
             for j in 0..branch_fields.len() {
-                let name: str = value_as_str(branch_fields[j].clone()) ?? ""
+                let name: str = std.json.Value.as_str(branch_fields[j].clone()) ?? ""
                 if !seen.contains(name.clone()) {
                     seen.push(name.clone())
                     out.push(name)
@@ -1117,7 +1117,7 @@ priv fn resolve_composite_shape(
 
 priv fn assert_rule_field(
     field: str,
-    fields: std.OrderedMap<str, FieldDef>,
+    fields: std.SecureMap<str, FieldDef>,
     context: str,
 ) -> () fails { Error } {
     if !fields.contains(field) {
@@ -1129,8 +1129,8 @@ priv fn assert_rule_field(
 
 priv fn validate_rule(
     raw: std.json.Value,
-    fields: std.OrderedMap<str, FieldDef>,
-    conditions: std.OrderedMap<str, ConditionDef>,
+    fields: std.SecureMap<str, FieldDef>,
+    conditions: std.SecureMap<str, ConditionDef>,
 ) -> () fails { Error } {
     if value_entries(raw).is_none() {
         fail Error { message: "[@umpire/json] Rule must be an object" }
@@ -1138,18 +1138,18 @@ priv fn validate_rule(
     let rule: std.json.Value = raw.clone()
     validate_rule_shape(rule, fields)?
     let rule_type: str = match value_get(rule, "type") {
-        .Some(v) => value_as_str(v) ?? "",
+        .Some(v) => std.json.Value.as_str(v) ?? "",
         .None => "",
     }
     if rule_type == "requires" {
         let field: str = match value_get(rule, "field") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_rule_field(field, fields, "requires")?
         if value_get(rule, "dependency").is_some() {
             let dependency: str = match value_get(rule, "dependency") {
-                .Some(v) => value_as_str(v) ?? "",
+                .Some(v) => std.json.Value.as_str(v) ?? "",
                 .None => "",
             }
             assert_rule_field(dependency, fields, "requires")?
@@ -1169,7 +1169,7 @@ priv fn validate_rule(
                 }
             }
             for i in 0..deps.len() {
-                match value_as_str(deps[i].clone()) {
+                match std.json.Value.as_str(deps[i].clone()) {
                     .Some(dep_name) => assert_rule_field(dep_name, fields, "requires")?,
                     .None => {
                         let _e: Expr = compile_expr(deps[i].clone(), fields, conditions)?
@@ -1183,7 +1183,7 @@ priv fn validate_rule(
     }
     if rule_type == "enabledWhen" || rule_type == "fairWhen" {
         let field: str = match value_get(rule, "field") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_rule_field(field, fields, rule_type)?
@@ -1197,11 +1197,11 @@ priv fn validate_rule(
             .None => Vec.new(),
         }
         for i in 0..targets.len() {
-            assert_rule_field(value_as_str(targets[i].clone()) ?? "", fields, "disables")?
+            assert_rule_field(std.json.Value.as_str(targets[i].clone()) ?? "", fields, "disables")?
         }
         if value_get(rule, "source").is_some() {
             let source: str = match value_get(rule, "source") {
-                .Some(v) => value_as_str(v) ?? "",
+                .Some(v) => std.json.Value.as_str(v) ?? "",
                 .None => "",
             }
             assert_rule_field(source, fields, "disables")?
@@ -1212,7 +1212,7 @@ priv fn validate_rule(
     }
     if rule_type == "oneOf" {
         let group: str = match value_get(rule, "group") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         let seen: Vec<str> = Vec.new()
@@ -1225,7 +1225,7 @@ priv fn validate_rule(
                         .None => Vec.new(),
                     }
                     for j in 0..branch_fields.len() {
-                        let fname: str = value_as_str(branch_fields[j].clone()) ?? ""
+                        let fname: str = std.json.Value.as_str(branch_fields[j].clone()) ?? ""
                         assert_rule_field(fname, fields, "oneOf")?
                         if seen.contains(fname.clone()) {
                             fail Error {
@@ -1277,7 +1277,7 @@ priv fn validate_rule(
     }
     if rule_type == "check" {
         let field: str = match value_get(rule, "field") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         assert_rule_field(field, fields, "check")?
@@ -1287,7 +1287,7 @@ priv fn validate_rule(
     fail Error { message: "[@umpire/json] Unknown rule type ${quoted_opt(type_val)}" }
 }
 
-priv fn validate_schema_object(root: std.json.Value) -> () fails { Error } {
+priv fn validate_schema_object(root: std.json.Value) -> () needs { std.sys.Random } fails { Error } {
     if value_entries(root).is_none() {
         fail Error { message: "[@umpire/json] Schema must be an object" }
     }
@@ -1364,7 +1364,7 @@ priv fn validate_schema_object(root: std.json.Value) -> () fails { Error } {
         .None => (),
     }
 
-    let conditions: std.OrderedMap<str, ConditionDef> = std.OrderedMap.new()
+    let conditions: std.SecureMap<str, ConditionDef> = new_secure_map()?
     match value_get(root, "conditions") {
         .Some(cv) => match value_entries(cv) {
             .Some(entries) => {
@@ -1373,11 +1373,11 @@ priv fn validate_schema_object(root: std.json.Value) -> () fails { Error } {
                     let def: std.json.Value = entries[i].1.clone()
                     validate_condition(name, def)?
                     let def_type: str = match value_get(def, "type") {
-                        .Some(v) => value_as_str(v) ?? "",
+                        .Some(v) => std.json.Value.as_str(v) ?? "",
                         .None => "",
                     }
                     let desc: Option<str> = match value_get(def, "description") {
-                        .Some(v) => value_as_str(v),
+                        .Some(v) => std.json.Value.as_str(v),
                         .None => .None,
                     }
                     conditions.insert(name, ConditionDef { def_type, description: desc })
@@ -1388,7 +1388,7 @@ priv fn validate_schema_object(root: std.json.Value) -> () fails { Error } {
         .None => (),
     }
 
-    let fields: std.OrderedMap<str, FieldDef> = std.OrderedMap.new()
+    let fields: std.SecureMap<str, FieldDef> = new_secure_map()?
     match value_entries(fields_val) {
         .Some(entries) => {
             for i in 0..entries.len() {
@@ -1440,25 +1440,25 @@ priv fn validate_schema_object(root: std.json.Value) -> () fails { Error } {
 }
 
 /// Validates a decoded JSON schema without hydrating it.
-pub fn validate_schema(v: std.json.Value) -> () fails { Error } {
+pub fn validate_schema(v: std.json.Value) -> () needs { std.sys.Random } fails { Error } {
     validate_schema_object(v)?
 }
 
-fn build_rule(
+priv fn build_rule(
     rule_obj: std.json.Value,
-    fields: std.OrderedMap<str, FieldDef>,
-    conditions: std.OrderedMap<str, ConditionDef>,
+    fields: std.SecureMap<str, FieldDef>,
+    conditions: std.SecureMap<str, ConditionDef>,
 ) -> Rule fails { Error } {
     let rule_type: str = match value_get(rule_obj, "type") {
-        .Some(v) => value_as_str(v) ?? "",
+        .Some(v) => std.json.Value.as_str(v) ?? "",
         .None => "",
     }
     let reason: Option<str> = match value_get(rule_obj, "reason") {
-        .Some(v) => .Some(value_as_str(v) ?? ""),
+        .Some(v) => .Some(std.json.Value.as_str(v) ?? ""),
         .None => .None,
     }
     let field: str = match value_get(rule_obj, "field") {
-        .Some(v) => value_as_str(v) ?? "",
+        .Some(v) => std.json.Value.as_str(v) ?? "",
         .None => "",
     }
 
@@ -1466,7 +1466,7 @@ fn build_rule(
         let deps: Vec<RequiresDep> = Vec.new()
         if value_get(rule_obj, "dependency").is_some() {
             let dep: str = match value_get(rule_obj, "dependency") {
-                .Some(v) => value_as_str(v) ?? "",
+                .Some(v) => std.json.Value.as_str(v) ?? "",
                 .None => "",
             }
             deps.push(.Field { name: dep })
@@ -1479,7 +1479,7 @@ fn build_rule(
                 .None => Vec.new(),
             }
             for i in 0..items.len() {
-                match value_as_str(items[i].clone()) {
+                match std.json.Value.as_str(items[i].clone()) {
                     .Some(dep_name) => deps.push(.Field { name: dep_name }),
                     .None => {
                         let expr: Expr = compile_expr(items[i].clone(), fields, conditions)?
@@ -1512,11 +1512,11 @@ fn build_rule(
         }
         let targets: Vec<str> = Vec.with_capacity(target_items.len())
         for i in 0..target_items.len() {
-            targets.push(value_as_str(target_items[i].clone()) ?? "")
+            targets.push(std.json.Value.as_str(target_items[i].clone()) ?? "")
         }
         if value_get(rule_obj, "source").is_some() {
             let source: str = match value_get(rule_obj, "source") {
-                .Some(v) => value_as_str(v) ?? "",
+                .Some(v) => std.json.Value.as_str(v) ?? "",
                 .None => "",
             }
             return Rule.DisablesField { source, targets, reason }
@@ -1527,7 +1527,7 @@ fn build_rule(
     }
     if rule_type == "oneOf" {
         let group: str = match value_get(rule_obj, "group") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         let branches_val: std.json.Value = value_get(rule_obj, "branches") ?? .Null
@@ -1545,7 +1545,7 @@ fn build_rule(
             }
             let b_fields: Vec<str> = Vec.with_capacity(field_items.len())
             for j in 0..field_items.len() {
-                let fname: str = value_as_str(field_items[j].clone()) ?? ""
+                let fname: str = std.json.Value.as_str(field_items[j].clone()) ?? ""
                 if seen.contains(fname.clone()) {
                     fail Error {
                         message: "[@umpire/core] oneOf(\"$group\") field \"$fname\" appears in multiple branches",
@@ -1572,7 +1572,7 @@ fn build_rule(
     }
     if rule_type == "eitherOf" {
         let group: str = match value_get(rule_obj, "group") {
-            .Some(v) => value_as_str(v) ?? "",
+            .Some(v) => std.json.Value.as_str(v) ?? "",
             .None => "",
         }
         let branches_val: std.json.Value = value_get(rule_obj, "branches") ?? .Null
@@ -1604,11 +1604,11 @@ fn build_rule(
 }
 
 /// Validates and hydrates a decoded JSON schema.
-pub fn schema_from_value(v: std.json.Value) -> Schema fails { Error } {
+pub fn schema_from_value(v: std.json.Value) -> Schema needs { std.sys.Random } fails { Error } {
     validate_schema_object(v)?
     let root: std.json.Value = v.clone()
 
-    let fields: std.OrderedMap<str, FieldDef> = std.OrderedMap.new()
+    let fields: std.SecureMap<str, FieldDef> = new_secure_map()?
     if value_get(root, "fields") is .Some(fv) {
         match value_entries(fv) {
             .Some(entries) => {
@@ -1621,7 +1621,7 @@ pub fn schema_from_value(v: std.json.Value) -> Schema fails { Error } {
     }
 
     let has_conditions: bool = value_get(root, "conditions").is_some()
-    let conditions: std.OrderedMap<str, ConditionDef> = std.OrderedMap.new()
+    let conditions: std.SecureMap<str, ConditionDef> = new_secure_map()?
     if value_get(root, "conditions") is .Some(cv) {
         match value_entries(cv) {
             .Some(entries) => {
@@ -1629,11 +1629,11 @@ pub fn schema_from_value(v: std.json.Value) -> Schema fails { Error } {
                     let name: str = entries[i].0.clone()
                     let def: std.json.Value = entries[i].1.clone()
                     let def_type: str = match value_get(def, "type") {
-                        .Some(x) => value_as_str(x) ?? "",
+                        .Some(x) => std.json.Value.as_str(x) ?? "",
                         .None => "",
                     }
                     let desc: Option<str> = match value_get(def, "description") {
-                        .Some(x) => value_as_str(x),
+                        .Some(x) => std.json.Value.as_str(x),
                         .None => .None,
                     }
                     conditions.insert(name, ConditionDef { def_type, description: desc })
@@ -1657,7 +1657,7 @@ pub fn schema_from_value(v: std.json.Value) -> Schema fails { Error } {
     }
 
     let has_validators: bool = value_get(root, "validators").is_some()
-    let validators: std.OrderedMap<str, ValidatorEntry> = std.OrderedMap.new()
+    let validators: std.SecureMap<str, ValidatorEntry> = new_secure_map()?
     if value_get(root, "validators") is .Some(vv) {
         match value_entries(vv) {
             .Some(entries) => {
@@ -1666,7 +1666,7 @@ pub fn schema_from_value(v: std.json.Value) -> Schema fails { Error } {
                     let spec: std.json.Value = entries[i].1.clone()
                     let op_body: CheckOp = parse_check_op(spec)?
                     let err: Option<str> = match value_get(spec, "error") {
-                        .Some(x) => .Some(value_as_str(x) ?? ""),
+                        .Some(x) => .Some(std.json.Value.as_str(x) ?? ""),
                         .None => .None,
                     }
                     validators.insert(field, ValidatorEntry { op: op_body, error: err })
@@ -1685,11 +1685,11 @@ pub fn schema_from_value(v: std.json.Value) -> Schema fails { Error } {
                 for i in 0..items.len() {
                     let entry: std.json.Value = items[i].clone()
                     let rule_type: str = match value_get(entry, "type") {
-                        .Some(x) => value_as_str(x) ?? "",
+                        .Some(x) => std.json.Value.as_str(x) ?? "",
                         .None => "",
                     }
                     let desc: str = match value_get(entry, "description") {
-                        .Some(x) => value_as_str(x) ?? "",
+                        .Some(x) => std.json.Value.as_str(x) ?? "",
                         .None => "",
                     }
                     warnings.push("Excluded rule ${rule_type}: ${desc}")
@@ -1714,7 +1714,7 @@ pub fn schema_from_value(v: std.json.Value) -> Schema fails { Error } {
 }
 
 /// Validates and hydrates a schema from JSON text.
-pub fn parse_schema(text: str) -> Schema fails { Error } {
+pub fn parse_schema(text: str) -> Schema needs { std.sys.Random } fails { Error } {
     match (try std.json.Value.parse(text)) {
         .Ok(v) => schema_from_value(v)?,
         .Err(b) => fail Error { message: "Invalid JSON: ${b.format()}" },

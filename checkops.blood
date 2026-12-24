@@ -127,7 +127,7 @@ pub fn CheckOp.validate(op: CheckOp, value: std.json.Value) -> bool {
 /// Builds a check from a flat spec object (`op` plus parameters).
 pub fn parse_check_op(spec: std.json.Value) -> CheckOp fails { Error } {
     let op_name: str = match value_get(spec, "op") {
-        .Some(v) => value_as_str(v) ?? "",
+        .Some(v) => std.json.Value.as_str(v) ?? "",
         .None => "",
     }
     if op_name == "email" { .Email }
@@ -156,7 +156,7 @@ pub fn parse_check_op(spec: std.json.Value) -> CheckOp fails { Error } {
 
 priv fn require_string(spec: std.json.Value, key: str) -> str fails { Error } {
     match value_get(spec, key) {
-        .Some(v) => match value_as_str(v) {
+        .Some(v) => match std.json.Value.as_str(v) {
             .Some(s) => s,
             .None => fail Error { message: "\"$key\" must be a string" },
         },

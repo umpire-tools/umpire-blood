@@ -2,20 +2,22 @@ namespace umpire
 
 /// The live evaluation engine: fields, rules, validators, and evaluation order.
 pub struct Engine {
-    priv fields: std.OrderedMap<str, FieldDef>,
+    priv fields: std.SecureMap<str, FieldDef>,
     priv field_order: Vec<str>,
     priv rules: Vec<Rule>,
-    priv validators: std.OrderedMap<str, ValidatorEntry>,
+    priv validators: std.SecureMap<str, ValidatorEntry>,
     priv topo_order: Vec<str>,
+    priv key: std.crypto.SipKey,
 }
 
 /// Builds an engine from field entries in declaration order, rules, and validators.
 pub fn Engine.new(
     fields: Vec<FieldEntry>,
     rules: Vec<Rule>,
-    validators: std.OrderedMap<str, ValidatorEntry>,
-) -> Engine fails { Error } {
-    let field_map: std.OrderedMap<str, FieldDef> = std.OrderedMap.new()
+    validators: std.SecureMap<str, ValidatorEntry>,
+) -> Engine needs { std.sys.Random } fails { Error } {
+    let key: std.crypto.SipKey = new_map_key()?
+    let field_map: std.SecureMap<str, FieldDef> = std.SecureMap.with_key(key)
     let field_order: Vec<str> = Vec.with_capacity(fields.len())
     for i in 0..fields.len() {
         let name: str = fields[i].name.clone()
@@ -27,7 +29,7 @@ pub fn Engine.new(
     }
 
     let owned_rules: Vec<Rule> = rules.clone()
-    let owned_validators: std.OrderedMap<str, ValidatorEntry> = validators.clone()
+    let owned_validators: std.SecureMap<str, ValidatorEntry> = validators.clone()
 
     for i in 0..owned_rules.len() {
         let rule: Rule = owned_rules[i].clone()
@@ -68,11 +70,12 @@ pub fn Engine.new(
         rules: owned_rules,
         validators: owned_validators,
         topo_order,
+        key,
     }
 }
 
 /// Builds an engine from a hydrated schema.
-pub fn Engine.from_schema(s: Schema) -> Engine fails { Error } {
+pub fn Engine.from_schema(s: Schema) -> Engine needs { std.sys.Random } fails { Error } {
     let entries: Vec<FieldEntry> = Vec.new()
     let keys: Vec<str> = s.fields.keys()
     for i in 0..keys.len() {
@@ -86,12 +89,12 @@ pub fn Engine.from_schema(s: Schema) -> Engine fails { Error } {
 /// Evaluates every rule and returns per-field availability.
 pub fn Engine.check(
     e: Engine,
-    values: std.OrderedMap<str, std.json.Value>,
-    conditions: std.OrderedMap<str, std.json.Value>,
-    prev: Option<std.OrderedMap<str, std.json.Value>>,
-) -> std.OrderedMap<str, FieldAvailability> fails { Error } {
-    let availability: std.OrderedMap<str, FieldAvailability> = evaluate(
-        e.fields, e.rules, e.topo_order, values, conditions, prev,
+    values: std.SecureMap<str, std.json.Value>,
+    conditions: std.SecureMap<str, std.json.Value>,
+    prev: Option<std.SecureMap<str, std.json.Value>>,
+) -> std.SecureMap<str, FieldAvailability> fails { Error } {
+    let availability: std.SecureMap<str, FieldAvailability> = evaluate_with_key(
+        e.key, e.fields, e.rules, e.topo_order, values, conditions, prev,
     )?
 
     for i in 0..e.field_order.len() {
@@ -136,9 +139,9 @@ pub fn Engine.check(
 /// Recommends fouls for a before to after availability transition.
 pub fn Engine.play(
     e: Engine,
-    before: std.OrderedMap<str, FieldAvailability>,
-    after: std.OrderedMap<str, FieldAvailability>,
-    values: std.OrderedMap<str, std.json.Value>,
+    before: std.SecureMap<str, FieldAvailability>,
+    after: std.SecureMap<str, FieldAvailability>,
+    values: std.SecureMap<str, std.json.Value>,
 ) -> Vec<FoulRecommendation> {
     let fouls: Vec<FoulRecommendation> = Vec.new()
     for i in 0..e.field_order.len() {
@@ -186,9 +189,9 @@ pub fn Engine.play(
 /// Produces starting values from field defaults, with overrides applied.
 pub fn Engine.init(
     e: Engine,
-    overrides: std.OrderedMap<str, std.json.Value>,
-) -> std.OrderedMap<str, std.json.Value> {
-    let values: std.OrderedMap<str, std.json.Value> = std.OrderedMap.new()
+    overrides: std.SecureMap<str, std.json.Value>,
+) -> std.SecureMap<str, std.json.Value> {
+    let values: std.SecureMap<str, std.json.Value> = std.SecureMap.with_key(e.key)
     for i in 0..e.field_order.len() {
         let field: str = e.field_order[i].clone()
         match overrides.get_cloned(field.clone()) {

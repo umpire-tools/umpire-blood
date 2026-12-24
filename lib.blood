@@ -6,6 +6,7 @@
 /// objects, named portable validators, and the `Engine` surface (`new`,
 /// `from_schema`, `check`, `play`, `init`).
 ///
-/// The library core is pure: it has no host filesystem, environment, or network
-/// dependencies. Only the conformance test harness reads fixtures from disk.
+/// The library core has no filesystem, environment, or network dependencies;
+/// schema and runtime maps use `std.SecureMap` with keys drawn from `std.sys.Random`.
+/// Only the conformance test harness reads fixtures from disk.
 namespace umpire

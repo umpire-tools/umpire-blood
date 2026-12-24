@@ -1,7 +1,7 @@
 namespace umpire
 
 /// How a field decides its value is empty.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, std.Show)
 pub enum EmptyStrategy {
     Present
     String
@@ -85,11 +85,7 @@ pub fn FieldAvailability.to_value(fa: FieldAvailability) -> std.json.Value {
         .Some(r) => .Str { value: r.clone() },
         .None => .Null,
     })
-    let items: buf<std.json.Value> = std.buf.new()
-    for i in 0..fa.reasons.len() {
-        items.push(.Str { value: fa.reasons[i].clone() })
-    }
-    b.push("reasons", .List { items })
+    b.push("reasons", str_list(fa.reasons))
     if fa.valid is .Some(v) {
         b.push("valid", .Bool { value: v })
     }

@@ -63,8 +63,8 @@ priv fn unique_check_field(exprs: Vec<Expr>) -> Option<str> {
 /// Evaluates an expression against runtime values and conditions.
 pub fn Expr.eval(
     e: Expr,
-    values: std.OrderedMap<str, std.json.Value>,
-    conditions: std.OrderedMap<str, std.json.Value>,
+    values: std.SecureMap<str, std.json.Value>,
+    conditions: std.SecureMap<str, std.json.Value>,
 ) -> bool fails { Error } {
     match e {
         .Eq { field, value } => match values.get_view(field) {
@@ -168,7 +168,7 @@ pub fn Expr.eval(
 }
 
 priv fn condition_value(
-    conditions: std.OrderedMap<str, std.json.Value>,
+    conditions: std.SecureMap<str, std.json.Value>,
     name: str,
 ) -> std.json.Value fails { Error } {
     if !conditions.contains(name) {

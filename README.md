@@ -20,20 +20,22 @@ availability fixtures (45 cases), the schema round-trip of each fixture, and all
 ### From a JSON schema (the live path)
 
 ```blood
+// Needs `std.sys.Random` (`provide { std.sys.Host }` in an app, `std.sys.Random.Fixed` in tests); `std.SecureMap.new` fails `std.sys.IoError`.
 let checkoutSchema = "{\"version\":1,\"fields\":{\"email\":{\"isEmpty\":\"string\"},\"plan\":{\"default\":\"basic\",\"isEmpty\":\"string\"},\"company\":{\"isEmpty\":\"string\"}},\"rules\":[{\"type\":\"requires\",\"field\":\"company\",\"dependency\":\"plan\"},{\"type\":\"check\",\"field\":\"email\",\"op\":\"email\"}],\"validators\":{\"email\":{\"op\":\"email\",\"error\":\"Enter a valid email address\"}}}"
 
 let schema = parse_schema(checkoutSchema)?
 let engine = Engine.from_schema(schema)?
-let values = std.OrderedMap.new<str, std.json.Value>()
+let values = std.SecureMap.new<str, std.json.Value>()?
 values.insert("email", .Str { value: "nope" })
 values.insert("plan", .Str { value: "business" })
-let availability = engine.check(values, std.OrderedMap.new(), .None)?
+let availability = engine.check(values, std.SecureMap.new()?, .None)?
 ```
 
 `availability` holds a `FieldAvailability` per field with the contract's
 `enabled`, `satisfied`, `fair`, `required`, `reason`, `reasons`, and conditional
 `valid`/`error` members. Use `FieldAvailability.to_value` to emit the exact JSON
-shape.
+shape. `std.SecureMap.new()` fails `std.sys.IoError`, so the enclosing function
+lists it in its `fails` row or catches it.
 
 ### From programmatic rules
 
@@ -51,9 +53,11 @@ let engine = Engine.new(
             "Business accounts only",
         ),
     ],
-    std.OrderedMap.new(),
+    std.SecureMap.new()?,
 )?
 ```
+
+`Engine.new` also needs `std.sys.Random` (see above), and the `std.SecureMap.new()` argument fails `std.sys.IoError`.
 
 ## API Overview
 
@@ -70,6 +74,13 @@ let engine = Engine.new(
 
 Semantic notes:
 
+- Schema and runtime maps are `std.SecureMap` (SipHash-keyed) so untrusted
+  field, condition, and validator keys cannot drive hash-flooding. Building a
+  schema or engine, and seeding a new `SecureMap`, need `std.sys.Random`
+  (`provide { std.sys.Host }` in an app, `std.sys.Random.Fixed` in tests).
+  Insertion order is preserved, but `SecureMap.remove` moves the last key into
+  the gap; avoid removing from a hydrated `Schema` map when declaration order
+  matters.
 - `prev` assists `oneOf` branch resolution (newly-satisfied branch wins over the
   ambiguous first-satisfied fallback), matching the TS core.
 - Satisfaction is computed from the values you pass — defaults are **not**
