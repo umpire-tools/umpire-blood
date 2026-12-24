@@ -8,6 +8,14 @@ pub fn parse_f64_opt(text: str) -> Option<f64> {
     }
 }
 
+/// Extracts a numeric JSON value, preserving Go `ParseFloat` overflow to infinity.
+pub fn value_as_f64(v: std.json.Value) -> Option<f64> {
+    match v {
+        .Number { value } => parse_f64_opt(value.text),
+        _ => .None,
+    }
+}
+
 /// Builds a fresh random SipHash key for schema and runtime maps.
 priv fn new_map_key() -> std.crypto.SipKey needs { std.sys.Random } fails { Error } {
     match (try std.crypto.SipKey.random()) {

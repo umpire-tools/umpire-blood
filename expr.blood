@@ -75,19 +75,19 @@ pub fn Expr.eval(
             .Some(actual) => !json_eq(actual, value),
             .None => true,
         },
-        .Gt { field, value } => match std.json.Value.as_f64(lookup_value(values, field)) {
+        .Gt { field, value } => match value_as_f64(lookup_value(values, field)) {
             .Some(n) => n > value,
             .None => false,
         },
-        .Gte { field, value } => match std.json.Value.as_f64(lookup_value(values, field)) {
+        .Gte { field, value } => match value_as_f64(lookup_value(values, field)) {
             .Some(n) => n >= value,
             .None => false,
         },
-        .Lt { field, value } => match std.json.Value.as_f64(lookup_value(values, field)) {
+        .Lt { field, value } => match value_as_f64(lookup_value(values, field)) {
             .Some(n) => n < value,
             .None => false,
         },
-        .Lte { field, value } => match std.json.Value.as_f64(lookup_value(values, field)) {
+        .Lte { field, value } => match value_as_f64(lookup_value(values, field)) {
             .Some(n) => n <= value,
             .None => false,
         },

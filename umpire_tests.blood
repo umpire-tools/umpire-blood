@@ -19,6 +19,12 @@ priv fn test_key() -> std.crypto.SipKey {
     std.crypto.SipKey.from_bytes(bytes)
 }
 
+priv layer FailingRandom: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: 5 }
+    }
+}
+
 priv fn json_map(text: str) -> std.SecureMap<str, std.json.Value> fails { std.json.Bad } {
     let v: std.json.Value = std.json.Value.parse(text)?
     let m: std.SecureMap<str, std.json.Value> = std.SecureMap.with_key(test_key())
@@ -653,5 +659,57 @@ test "programmatic composite constructors return errors" {
             NamedRuleBranch { name: "two", rules: [disables_field("source", ["a", "b"], "")] },
         ])
         assert rule_error_message(dup_targets_either).contains("same fields")
+    }
+}
+
+test "overflowing JSON numbers keep Go parse semantics" {
+    let bound: f64 = parse_f64_opt("1e300") ?? 0.0
+    assert eval_json(Expr.Gt { field: "v", value: bound }, "{\"v\":1e309}")?
+}
+
+test "public evaluate seeds availability from the random source" {
+    provide { std.sys.Random.Fixed } {
+        let fields: std.SecureMap<str, FieldDef> = std.SecureMap.with_key(test_key())
+        fields.insert("ready", fdef(.String))
+        let topo: Vec<str> = ["ready"]
+        let availability = evaluate(fields, [], topo, empty_values(), empty_values(), .None)?
+        assert availability_of(availability, "ready").enabled
+    }
+}
+
+test "random entropy failure surfaces through schema, engine, and evaluate" {
+    provide { FailingRandom } {
+        let schema_message = try {
+            let _schema = parse_schema("{\"version\":1,\"fields\":{\"a\":{}},\"rules\":[]}")?
+            ""
+        } catch {
+            Error { message } => message,
+        }
+        assert schema_message.contains("unable to seed a secure map key")
+
+        let engine_message = try {
+            let _engine = Engine.new(
+                [fentry("a", fdef(.String))],
+                [],
+                std.SecureMap.with_key(test_key()),
+            )?
+            ""
+        } catch {
+            Error { message } => message,
+        }
+        assert engine_message.contains("unable to seed a secure map key")
+
+        let fields: std.SecureMap<str, FieldDef> = std.SecureMap.with_key(test_key())
+        fields.insert("a", fdef(.String))
+        let topo: Vec<str> = ["a"]
+        let evaluate_message = try {
+            let _availability = evaluate(
+                fields, [], topo, empty_values(), empty_values(), .None,
+            )?
+            ""
+        } catch {
+            Error { message } => message,
+        }
+        assert evaluate_message.contains("unable to seed a secure map key")
     }
 }

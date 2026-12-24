@@ -98,7 +98,7 @@ priv fn str_field(v: std.json.Value, key: str) -> str {
 
 priv fn fixture_version_ok(fixture: std.json.Value) -> bool {
     match value_get(fixture, "fixtureVersion") {
-        .Some(v) => match std.json.Value.as_f64(v) {
+        .Some(v) => match value_as_f64(v) {
             .Some(n) => n == 1.0,
             .None => false,
         },

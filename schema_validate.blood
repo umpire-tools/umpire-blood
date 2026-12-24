@@ -49,7 +49,7 @@ priv fn assert_string(v: std.json.Value, context: str) -> () fails { Error } {
 }
 
 priv fn assert_number(v: std.json.Value, context: str) -> () fails { Error } {
-    match std.json.Value.as_f64(v) {
+    match value_as_f64(v) {
         .Some(n) => if !std.f64.is_finite(n) {
             fail Error { message: "[@umpire/json] $context must be a finite number" }
         },
@@ -258,7 +258,7 @@ priv fn assert_valid_validator_spec(spec: std.json.Value) -> () fails { Error } 
     }
     if op_name == "minLength" || op_name == "maxLength" || op_name == "min" || op_name == "max" {
         let vv: std.json.Value = value_get(spec, "value") ?? .Null
-        match std.json.Value.as_f64(vv) {
+        match value_as_f64(vv) {
             .Some(n) => if !std.f64.is_finite(n) {
                 fail Error {
                     message: "[@umpire/json] Validator \"$op_name\" requires a numeric value",
@@ -273,11 +273,11 @@ priv fn assert_valid_validator_spec(spec: std.json.Value) -> () fails { Error } 
     if op_name == "range" {
         let min_v: std.json.Value = value_get(spec, "min") ?? .Null
         let max_v: std.json.Value = value_get(spec, "max") ?? .Null
-        let lo_ok: bool = match std.json.Value.as_f64(min_v) {
+        let lo_ok: bool = match value_as_f64(min_v) {
             .Some(n) => std.f64.is_finite(n),
             .None => false,
         }
-        let hi_ok: bool = match std.json.Value.as_f64(max_v) {
+        let hi_ok: bool = match value_as_f64(max_v) {
             .Some(n) => std.f64.is_finite(n),
             .None => false,
         }
@@ -613,7 +613,7 @@ priv fn compile_expr(
         }
         assert_expr_field(field, op, fields)?
         let value: f64 = match value_get(raw, "value") {
-            .Some(v) => std.json.Value.as_f64(v) ?? 0.0,
+            .Some(v) => value_as_f64(v) ?? 0.0,
             .None => fail Error {
                 message: "[@umpire/dsl] Expression \"$op\" requires a value",
             },

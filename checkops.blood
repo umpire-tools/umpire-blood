@@ -105,19 +105,19 @@ pub fn CheckOp.validate(op: CheckOp, value: std.json.Value) -> bool {
         },
         .MinLength { value: bound } => length_of(value) >= bound,
         .MaxLength { value: bound } => is_length_like(value) && length_of(value) <= bound,
-        .Min { value: bound } => match std.json.Value.as_f64(value) {
+        .Min { value: bound } => match value_as_f64(value) {
             .Some(n) => n >= bound,
             .None => false,
         },
-        .Max { value: bound } => match std.json.Value.as_f64(value) {
+        .Max { value: bound } => match value_as_f64(value) {
             .Some(n) => n <= bound,
             .None => false,
         },
-        .Range { min, max } => match std.json.Value.as_f64(value) {
+        .Range { min, max } => match value_as_f64(value) {
             .Some(n) => n >= min && n <= max,
             .None => false,
         },
-        .Integer => match std.json.Value.as_f64(value) {
+        .Integer => match value_as_f64(value) {
             .Some(n) => n == std.f64.trunc(n),
             .None => false,
         },
@@ -166,7 +166,7 @@ priv fn require_string(spec: std.json.Value, key: str) -> str fails { Error } {
 
 priv fn require_number(spec: std.json.Value, key: str) -> f64 fails { Error } {
     match value_get(spec, key) {
-        .Some(v) => match std.json.Value.as_f64(v) {
+        .Some(v) => match value_as_f64(v) {
             .Some(n) => n,
             .None => fail Error { message: "\"$key\" must be a number" },
         },
