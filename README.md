@@ -79,7 +79,11 @@ Semantic notes:
 - Schema validation is closed-member: unexpected keys fail at parse time with
   the same messages as `@umpire/json`.
 - Runtime values are JSON-decoded `std.json.Value`s: a `List` counts as an
-  array, a `Number` as a number, and an absent field behaves like `null`.
+  array and a `Number` as a number. A missing field is absent, not an inserted
+  `null`: `eq(null)` and `in([null])` are false for an absent field, while
+  `neq(null)` and `notIn([null])` are true (V1-07).
+- String length checks (`minLength`, `maxLength`) measure UTF-8 byte length,
+  matching Go's `len` semantics; `"é"` is 2 bytes and `"😀"` is 4 bytes.
 - Blood has no closures in struct fields, so rules and checks are algebraic ASTs
   (`Expr`, `Rule`, `CheckOp`) evaluated by pattern matching.
 

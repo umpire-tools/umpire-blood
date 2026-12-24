@@ -67,8 +67,14 @@ pub fn Expr.eval(
     conditions: std.OrderedMap<str, std.json.Value>,
 ) -> bool fails { Error } {
     match e {
-        .Eq { field, value } => json_eq(lookup_value(values, field), value),
-        .Neq { field, value } => !json_eq(lookup_value(values, field), value),
+        .Eq { field, value } => match values.get_view(field) {
+            .Some(actual) => json_eq(actual, value),
+            .None => false,
+        },
+        .Neq { field, value } => match values.get_view(field) {
+            .Some(actual) => !json_eq(actual, value),
+            .None => true,
+        },
         .Gt { field, value } => match value_as_f64(lookup_value(values, field)) {
             .Some(n) => n > value,
             .None => false,
@@ -95,21 +101,26 @@ pub fn Expr.eval(
         },
         .Truthy { field } => is_truthy(lookup_value(values, field)),
         .Falsy { field } => !is_truthy(lookup_value(values, field)),
-        .In { field, values: allowed } => {
-            list_contains_vec(allowed, lookup_value(values, field))
+        .In { field, values: allowed } => match values.get_view(field) {
+            .Some(actual) => list_contains_vec(allowed, actual),
+            .None => false,
         },
-        .NotIn { field, values: allowed } => {
-            !list_contains_vec(allowed, lookup_value(values, field))
+        .NotIn { field, values: allowed } => match values.get_view(field) {
+            .Some(actual) => !list_contains_vec(allowed, actual),
+            .None => true,
         },
         .Contains { field, value } => match lookup_value(values, field) {
             .List { items } => list_contains_buf(items, value),
             _ => false,
         },
         .FieldInCond { field, condition } => {
-            let fv: std.json.Value = lookup_value(values, field)
+            let fv: Option<view std.json.Value> = values.get_view(field)
             let cv: std.json.Value = condition_value(conditions, condition)?
             match cv {
-                .List { items } => list_contains_buf(items, fv),
+                .List { items } => match fv {
+                    .Some(actual) => list_contains_buf(items, actual),
+                    .None => false,
+                },
                 _ => fail Error {
                     message: "[@umpire/dsl] Runtime condition \"$condition\" must be an array for \"fieldInCond\"",
                 },

@@ -203,22 +203,29 @@ priv fn dep_sources(deps: Vec<RequiresDep>) -> Vec<str> {
 }
 
 priv fn aggregate_graph_sources(rules: Vec<Rule>) -> (Vec<str>, Vec<str>) {
-    let ordering: Vec<str> = Vec.new()
+    let child_ordering: Vec<Vec<str>> = Vec.with_capacity(rules.len())
+    let child_info: Vec<Vec<str>> = Vec.with_capacity(rules.len())
     for i in 0..rules.len() {
-        let (o, _) = rules[i].graph_sources()
-        for j in 0..o.len() {
-            if !ordering.contains(o[j].clone()) {
-                ordering.push(o[j].clone())
+        let (o, info) = rules[i].graph_sources()
+        child_ordering.push(o)
+        child_info.push(info)
+    }
+    let ordering: Vec<str> = Vec.new()
+    for i in 0..child_ordering.len() {
+        for j in 0..child_ordering[i].len() {
+            let f = child_ordering[i][j].clone()
+            if !ordering.contains(f.clone()) {
+                ordering.push(f)
             }
         }
     }
     ordering.sort()
     let informational: Vec<str> = Vec.new()
-    for i in 0..rules.len() {
-        let (_, info) = rules[i].graph_sources()
-        for j in 0..info.len() {
-            if !ordering.contains(info[j].clone()) {
-                informational.push(info[j].clone())
+    for i in 0..child_info.len() {
+        for j in 0..child_info[i].len() {
+            let f = child_info[i][j].clone()
+            if !ordering.contains(f.clone()) {
+                informational.push(f)
             }
         }
     }
@@ -414,14 +421,18 @@ pub fn disables_when(when: Expr, targets: Vec<str>, reason: str) -> Rule {
 }
 
 /// Allows only one named branch of fields to be enabled at a time.
-pub fn one_of(group: str, branches: Vec<Branch>, reason: str) -> Rule {
+pub fn one_of(group: str, branches: Vec<Branch>, reason: str) -> Rule fails { Error } {
     let named: Vec<NamedFields> = Vec.with_capacity(branches.len())
     let seen: Vec<str> = Vec.new()
     for i in 0..branches.len() {
         let b = branches[i].clone()
         for j in 0..b.fields.len() {
             let f = b.fields[j].clone()
-            assert !seen.contains(f.clone())
+            if seen.contains(f.clone()) {
+                fail Error {
+                    message: "[@umpire/core] oneOf(\"$group\") field \"$f\" appears in multiple branches",
+                }
+            }
             seen.push(f)
         }
         named.push(NamedFields { name: b.name.clone(), fields: b.fields.clone() })
@@ -430,31 +441,62 @@ pub fn one_of(group: str, branches: Vec<Branch>, reason: str) -> Rule {
 }
 
 /// Passes when any inner rule passes.
-pub fn any_of(rules: Vec<Rule>) -> Rule {
-    assert rules.len() > 0
+pub fn any_of(rules: Vec<Rule>) -> Rule fails { Error } {
+    if rules.len() == 0 {
+        fail Error { message: "[@umpire/core] anyOf() requires at least one rule" }
+    }
     let first = rules[0].clone()
     let constraint = first.constraint()
     let targets = first.targets()
     for i in 1..rules.len() {
         let r = rules[i].clone()
-        assert r.constraint() == constraint
-        assert same_targets(r.targets(), targets)
+        if r.constraint() != constraint {
+            fail Error {
+                message: "[@umpire/core] anyOf() cannot mix fairWhen rules with availability rules",
+            }
+        }
+        if !same_targets(r.targets(), targets) {
+            fail Error { message: "[@umpire/core] anyOf() rules must target the same fields" }
+        }
     }
     Rule.AnyOf { inner: rules.clone() }
 }
 
 /// Passes when any branch's ANDed rules all pass.
-pub fn either_of(group: str, branches: Vec<NamedRuleBranch>) -> Rule {
-    assert branches.len() > 0
-    assert branches[0].rules.len() > 0
+pub fn either_of(group: str, branches: Vec<NamedRuleBranch>) -> Rule fails { Error } {
+    if branches.len() == 0 {
+        fail Error {
+            message: "[@umpire/core] eitherOf(\"$group\") must include at least one branch",
+        }
+    }
+    if branches[0].rules.len() == 0 {
+        let branch_name: str = branches[0].name.clone()
+        fail Error {
+            message: "[@umpire/core] eitherOf(\"$group\") branch \"$branch_name\" must not be empty",
+        }
+    }
     let expected_cons = branches[0].rules[0].constraint()
     let expected_targets = branches[0].rules[0].targets()
     for i in 0..branches.len() {
-        assert branches[i].rules.len() > 0
-        for j in 0..branches[i].rules.len() {
-            let r = branches[i].rules[j].clone()
-            assert r.constraint() == expected_cons
-            assert same_targets(r.targets(), expected_targets)
+        let branch_name: str = branches[i].name.clone()
+        let branch_rules = branches[i].rules.clone()
+        if branch_rules.len() == 0 {
+            fail Error {
+                message: "[@umpire/core] eitherOf(\"$group\") branch \"$branch_name\" must not be empty",
+            }
+        }
+        for j in 0..branch_rules.len() {
+            let r = branch_rules[j].clone()
+            if r.constraint() != expected_cons {
+                fail Error {
+                    message: "[@umpire/core] eitherOf(\"$group\") cannot mix fairWhen rules with availability rules",
+                }
+            }
+            if !same_targets(r.targets(), expected_targets) {
+                fail Error {
+                    message: "[@umpire/core] eitherOf(\"$group\") rules must target the same fields",
+                }
+            }
         }
     }
     Rule.EitherOf { group: group.clone(), branches: branches.clone() }
@@ -466,17 +508,23 @@ pub fn check_rule(field: str, op: CheckOp, reason: str) -> Rule {
 }
 
 priv fn same_targets(a: Vec<str>, b: Vec<str>) -> bool {
-    if a.len() != b.len() {
-        return false
-    }
     let sa: Vec<str> = Vec.new()
     for i in 0..a.len() {
         if !sa.contains(a[i].clone()) {
             sa.push(a[i].clone())
         }
     }
+    let sb: Vec<str> = Vec.new()
     for i in 0..b.len() {
-        if !sa.contains(b[i].clone()) {
+        if !sb.contains(b[i].clone()) {
+            sb.push(b[i].clone())
+        }
+    }
+    if sa.len() != sb.len() {
+        return false
+    }
+    for i in 0..sa.len() {
+        if !sb.contains(sa[i].clone()) {
             return false
         }
     }
@@ -703,12 +751,12 @@ priv fn eval_one_of_field(
         }
     }
 
-    let active: str = if satisfied_branches.len() == 0 {
-        ""
+    let active: Option<str> = if satisfied_branches.len() == 0 {
+        .None
     } else if satisfied_branches.len() == 1 {
-        satisfied_branches[0].clone()
+        .Some(satisfied_branches[0].clone())
     } else {
-        let chosen: str = ""
+        let chosen: Option<str> = .None
         match prev {
             .Some(pm) => {
                 let prev_sat: Vec<str> = Vec.new()
@@ -736,37 +784,41 @@ priv fn eval_one_of_field(
                     }
                 }
                 if newly.len() == 1 {
-                    chosen = newly[0].clone()
+                    chosen = .Some(newly[0].clone())
                 }
             },
             .None => (),
         }
-        if chosen == "" { satisfied_branches[0].clone() } else { chosen }
+        match chosen {
+            .Some(c) => .Some(c),
+            .None => .Some(satisfied_branches[0].clone()),
+        }
     }
 
-    if active == "" {
-        return rule_pass()
-    }
-
-    let in_active = false
-    for i in 0..branches.len() {
-        if branches[i].name == active {
-            for j in 0..branches[i].fields.len() {
-                if branches[i].fields[j] == field {
-                    in_active = true
+    match active {
+        .None => rule_pass(),
+        .Some(active_name) => {
+            let in_active = false
+            for i in 0..branches.len() {
+                if branches[i].name == active_name {
+                    for j in 0..branches[i].fields.len() {
+                        if branches[i].fields[j] == field {
+                            in_active = true
+                        }
+                    }
                 }
             }
-        }
-    }
-    if in_active {
-        rule_pass()
-    } else {
-        RuleEvaluation {
-            enabled: false,
-            fair: .None,
-            reason: resolve_reason(rule_reason, "conflicts with ${active} strategy"),
-            reasons: Vec.new(),
-        }
+            if in_active {
+                rule_pass()
+            } else {
+                RuleEvaluation {
+                    enabled: false,
+                    fair: .None,
+                    reason: resolve_reason(rule_reason, "conflicts with ${active_name} strategy"),
+                    reasons: Vec.new(),
+                }
+            }
+        },
     }
 }
 

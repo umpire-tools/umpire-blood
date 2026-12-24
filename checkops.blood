@@ -254,6 +254,7 @@ priv fn is_length_like(value: std.json.Value) -> bool {
     }
 }
 
+/// String length is measured in UTF-8 bytes, matching Go's `len` semantics.
 priv fn length_of(value: std.json.Value) -> f64 {
     match value {
         .Str { value: s } => s.len().to_f64(),

@@ -92,7 +92,8 @@ pub fn value_items(v: std.json.Value) -> Option<Vec<std.json.Value>> {
     }
 }
 
-/// Looks up a runtime field value, treating absence as JSON null (as Go's nil does).
+/// Looks up a runtime field value for presence and emptiness checks, treating
+/// absence as JSON null (as Go's nil does).
 pub fn lookup_value(m: std.OrderedMap<str, std.json.Value>, key: str) -> std.json.Value {
     m.get_cloned(key) ?? .Null
 }
@@ -173,24 +174,47 @@ priv fn list_eq(ai: buf<std.json.Value>, bi: buf<std.json.Value>) -> bool {
     true
 }
 
+priv fn normalized_object_entries(
+    keys: buf<str>,
+    values: buf<std.json.Value>,
+) -> Vec<(str, std.json.Value)> {
+    let n: u64 = std.num.min<u64>(keys.len(), values.len())
+    let ks: [str] = keys.slice(0, n)
+    let vs: [std.json.Value] = values.slice(0, n)
+    let out: Vec<(str, std.json.Value)> = Vec.new()
+    let seen: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < n {
+        let idx: u64 = n - 1 - i
+        let key: str = ks[idx].clone()
+        if !seen.contains(key.clone()) {
+            seen.push(key.clone())
+            out.push((key, vs[idx].clone()))
+        }
+        i += 1
+    }
+    out
+}
+
 priv fn object_eq(
     ak: buf<str>,
     av: buf<std.json.Value>,
     bk: buf<str>,
     bv: buf<std.json.Value>,
 ) -> bool {
-    let an: u64 = std.num.min<u64>(ak.len(), av.len())
-    let bn: u64 = std.num.min<u64>(bk.len(), bv.len())
-    if ak.len() != bk.len() || av.len() != bv.len() || an != bn {
+    let ae: Vec<(str, std.json.Value)> = normalized_object_entries(ak, av)
+    let be: Vec<(str, std.json.Value)> = normalized_object_entries(bk, bv)
+    if ae.len() != be.len() {
         return false
     }
-    let aks: [str] = ak.slice(0, an)
-    let avs: [std.json.Value] = av.slice(0, an)
-    let bks: [str] = bk.slice(0, bn)
-    let bvs: [std.json.Value] = bv.slice(0, bn)
-    for i in 0..an {
-        let found: bool = for j in 0..bn {
-            if aks[i] == bks[j] && json_eq(avs[i], bvs[j]) {
+    for i in 0..ae.len() {
+        let key: str = ae[i].0.clone()
+        let value: std.json.Value = ae[i].1.clone()
+        let found: bool = for j in 0..be.len() {
+            if be[j].0 == key {
+                if !json_eq(value, be[j].1) {
+                    return false
+                }
                 break true
             }
         } else {

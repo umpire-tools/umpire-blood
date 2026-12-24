@@ -27,7 +27,7 @@ priv fn build_graph(field_order: Vec<str>, rules: Vec<Rule>) -> Graph {
         incoming.push(0)
     }
 
-    let seen_edges: Vec<str> = Vec.new()
+    let seen_edges: Vec<(u64, u64, str)> = Vec.new()
     for r in 0..rules.len() {
         let rule = rules[r].clone()
         match rule {
@@ -44,13 +44,13 @@ priv fn build_graph(field_order: Vec<str>, rules: Vec<Rule>) -> Graph {
                 if source == target {
                     continue
                 }
-                let key: str = "${source}:${target}:${kind}"
-                if seen_edges.contains(key.clone()) {
-                    continue
-                }
-                seen_edges.push(key)
                 match (node_index(nodes, source), node_index(nodes, target)) {
                     (.Some(s_idx), .Some(t_idx)) => {
+                        let key: (u64, u64, str) = (s_idx, t_idx, kind.clone())
+                        if seen_edges.contains(key.clone()) {
+                            continue
+                        }
+                        seen_edges.push(key)
                         adjacency[s_idx].push(target.clone())
                         incoming[t_idx] += 1
                     },

@@ -108,7 +108,7 @@ pub fn Engine.check(
                             .None
                         } else {
                             match entry.error {
-                                .Some(msg) => if msg != "" { .Some(msg) } else { .None },
+                                .Some(msg) => .Some(msg),
                                 .None => .None,
                             }
                         }

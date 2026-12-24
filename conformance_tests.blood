@@ -170,8 +170,24 @@ priv fn run_positive_fixtures(
                     continue
                 },
             }
-            let expected_val: std.json.Value = value_get(case_obj, "expectedAvailability") ?? .Null
-            let expected_fields: Vec<(str, std.json.Value)> = value_entries(expected_val) ?? []
+            let expected_val: std.json.Value = match value_get(case_obj, "expectedAvailability") {
+                .Some(v) => v,
+                .None => {
+                    problems.push("$fixture_id/$case_id: missing expectedAvailability")
+                    continue
+                },
+            }
+            let expected_fields: Vec<(str, std.json.Value)> = match value_entries(expected_val) {
+                .Some(fields) => fields,
+                .None => {
+                    problems.push("$fixture_id/$case_id: expectedAvailability must be an object")
+                    continue
+                },
+            }
+            if availability.len() != expected_fields.len() {
+                problems.push("$fixture_id/$case_id: expected ${expected_fields.len()} availability fields, got ${availability.len()}")
+                continue
+            }
             for k in 0..expected_fields.len() {
                 let field_name: str = expected_fields[k].0.clone()
                 let expected_status: std.json.Value = expected_fields[k].1.clone()

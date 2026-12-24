@@ -417,7 +417,12 @@ priv fn validate_expression(
         let allowed: Vec<str> = ["op", "field", "value"]
         assert_known_members(raw, allowed, "Expression")?
         assert_string(value_get(raw, "field") ?? .Null, "Expression \"$op\" field")?
-        assert_primitive(value_get(raw, "value") ?? .Null, "Expression \"$op\" value")?
+        match value_get(raw, "value") {
+            .Some(v) => assert_primitive(v, "Expression \"$op\" value")?,
+            .None => fail Error {
+                message: "[@umpire/json] Expression \"$op\" requires a value",
+            },
+        }
         return
     }
     if op == "gt" || op == "gte" || op == "lt" || op == "lte" {
@@ -474,7 +479,12 @@ priv fn validate_expression(
         let allowed: Vec<str> = ["op", "condition", "value"]
         assert_known_members(raw, allowed, "Expression")?
         assert_string(value_get(raw, "condition") ?? .Null, "Expression \"condEq\" condition")?
-        assert_primitive(value_get(raw, "value") ?? .Null, "Expression \"condEq\" value")?
+        match value_get(raw, "value") {
+            .Some(v) => assert_primitive(v, "Expression \"condEq\" value")?,
+            .None => fail Error {
+                message: "[@umpire/json] Expression \"condEq\" requires a value",
+            },
+        }
         return
     }
     if op == "condIn" {
@@ -584,7 +594,12 @@ fn compile_expr(
             .None => "",
         }
         assert_expr_field(field, op, fields)?
-        let value: std.json.Value = value_get(raw, "value") ?? .Null
+        let value: std.json.Value = match value_get(raw, "value") {
+            .Some(v) => v,
+            .None => fail Error {
+                message: "[@umpire/dsl] Expression \"$op\" requires a value",
+            },
+        }
         if op == "eq" {
             return Expr.Eq { field, value }
         } else {
@@ -599,7 +614,9 @@ fn compile_expr(
         assert_expr_field(field, op, fields)?
         let value: f64 = match value_get(raw, "value") {
             .Some(v) => value_as_f64(v) ?? 0.0,
-            .None => 0.0,
+            .None => fail Error {
+                message: "[@umpire/dsl] Expression \"$op\" requires a value",
+            },
         }
         if op == "gt" { return Expr.Gt { field, value } }
         if op == "gte" { return Expr.Gte { field, value } }
@@ -646,7 +663,12 @@ fn compile_expr(
             .None => "",
         }
         assert_expr_field(field, op, fields)?
-        let value: std.json.Value = value_get(raw, "value") ?? .Null
+        let value: std.json.Value = match value_get(raw, "value") {
+            .Some(v) => v,
+            .None => fail Error {
+                message: "[@umpire/dsl] Expression \"contains\" requires a value",
+            },
+        }
         return Expr.Contains { field, value }
     }
     if op == "fieldInCond" {
@@ -685,7 +707,12 @@ fn compile_expr(
             .None => "",
         }
         assert_condition_declared(condition, op, conditions)?
-        let value: std.json.Value = value_get(raw, "value") ?? .Null
+        let value: std.json.Value = match value_get(raw, "value") {
+            .Some(v) => v,
+            .None => fail Error {
+                message: "[@umpire/dsl] Expression \"condEq\" requires a value",
+            },
+        }
         return Expr.CondEq { condition, value }
     }
     if op == "condIn" {
@@ -981,7 +1008,7 @@ priv fn resolve_either_of_shape(rule: std.json.Value) -> CompositeShape fails { 
     resolve_composite_shape("eitherOf(\"$group\")", all)?
 }
 
-priv fn rule_targets(rule: std.json.Value) -> Vec<str> fails { Error } {
+priv fn resolve_rule_shape(rule: std.json.Value) -> CompositeShape fails { Error } {
     let rule_type: str = match value_get(rule, "type") {
         .Some(v) => value_as_str(v) ?? "",
         .None => "",
@@ -991,24 +1018,29 @@ priv fn rule_targets(rule: std.json.Value) -> Vec<str> fails { Error } {
             .Some(v) => value_as_str(v) ?? "",
             .None => "",
         }
-        let out: Vec<str> = Vec.new()
-        out.push(field)
-        return out
+        let targets: Vec<str> = Vec.new()
+        targets.push(field)
+        let constraint: Constraint = if rule_type == "fairWhen" || rule_type == "check" {
+            .Fair
+        } else {
+            .Enabled
+        }
+        return CompositeShape { targets, constraint }
     }
     if rule_type == "disables" {
-        let out: Vec<str> = Vec.new()
+        let targets: Vec<str> = Vec.new()
         match value_get(rule, "targets") {
             .Some(v) => match value_items(v) {
                 .Some(items) => {
                     for i in 0..items.len() {
-                        out.push(value_as_str(items[i].clone()) ?? "")
+                        targets.push(value_as_str(items[i].clone()) ?? "")
                     }
                 },
                 .None => (),
             },
             .None => (),
         }
-        return out
+        return CompositeShape { targets, constraint: .Enabled }
     }
     if rule_type == "oneOf" {
         let branches_val: std.json.Value = value_get(rule, "branches") ?? .Null
@@ -1033,7 +1065,7 @@ priv fn rule_targets(rule: std.json.Value) -> Vec<str> fails { Error } {
                 }
             }
         }
-        return out
+        return CompositeShape { targets: out, constraint: .Enabled }
     }
     if rule_type == "anyOf" {
         let rules_val: std.json.Value = value_get(rule, "rules") ?? .Null
@@ -1041,39 +1073,13 @@ priv fn rule_targets(rule: std.json.Value) -> Vec<str> fails { Error } {
             .Some(rs) => rs,
             .None => Vec.new(),
         }
-        let shape: CompositeShape = resolve_composite_shape("anyOf()", rules)?
-        return shape.targets
+        return resolve_composite_shape("anyOf()", rules)?
     }
     if rule_type == "eitherOf" {
-        let shape: CompositeShape = resolve_either_of_shape(rule)?
-        return shape.targets
+        return resolve_either_of_shape(rule)?
     }
     let type_val: Option<std.json.Value> = value_get(rule, "type")
     fail Error { message: "[@umpire/json] Unknown rule type ${quoted_opt(type_val)}" }
-}
-
-priv fn rule_constraint(rule: std.json.Value) -> Constraint fails { Error } {
-    let rule_type: str = match value_get(rule, "type") {
-        .Some(v) => value_as_str(v) ?? "",
-        .None => "",
-    }
-    if rule_type == "fairWhen" || rule_type == "check" {
-        return .Fair
-    }
-    if rule_type == "anyOf" {
-        let rules_val: std.json.Value = value_get(rule, "rules") ?? .Null
-        let rules: Vec<std.json.Value> = match value_items(rules_val) {
-            .Some(rs) => rs,
-            .None => Vec.new(),
-        }
-        let shape: CompositeShape = resolve_composite_shape("anyOf()", rules)?
-        return shape.constraint
-    }
-    if rule_type == "eitherOf" {
-        let shape: CompositeShape = resolve_either_of_shape(rule)?
-        return shape.constraint
-    }
-    .Enabled
 }
 
 priv fn resolve_composite_shape(
@@ -1083,12 +1089,12 @@ priv fn resolve_composite_shape(
     if rules.len() == 0 {
         fail Error { message: "[@umpire/json] $label requires at least one rule" }
     }
-    let first_targets: Vec<str> = rule_targets(rules[0].clone())?
-    let expected: Vec<str> = unique_sorted(first_targets)
-    let constraint: Constraint = rule_constraint(rules[0].clone())?
+    let first: CompositeShape = resolve_rule_shape(rules[0].clone())?
+    let expected: Vec<str> = unique_sorted(first.targets)
+    let constraint: Constraint = first.constraint
     for i in 1..rules.len() {
-        let current_targets: Vec<str> = rule_targets(rules[i].clone())?
-        let current: Vec<str> = unique_sorted(current_targets)
+        let current_shape: CompositeShape = resolve_rule_shape(rules[i].clone())?
+        let current: Vec<str> = unique_sorted(current_shape.targets)
         let same: bool = current.len() == expected.len()
         if same {
             for j in 0..current.len() {
@@ -1100,14 +1106,13 @@ priv fn resolve_composite_shape(
         if !same {
             fail Error { message: "[@umpire/json] $label rules must target the same fields" }
         }
-        let inner_constraint: Constraint = rule_constraint(rules[i].clone())?
-        if inner_constraint != constraint {
+        if current_shape.constraint != constraint {
             fail Error {
                 message: "[@umpire/json] $label cannot mix fairWhen rules with availability rules",
             }
         }
     }
-    CompositeShape { targets: first_targets, constraint }
+    CompositeShape { targets: first.targets, constraint }
 }
 
 priv fn assert_rule_field(
@@ -1206,6 +1211,11 @@ priv fn validate_rule(
         return
     }
     if rule_type == "oneOf" {
+        let group: str = match value_get(rule, "group") {
+            .Some(v) => value_as_str(v) ?? "",
+            .None => "",
+        }
+        let seen: Vec<str> = Vec.new()
         let branches_val: std.json.Value = value_get(rule, "branches") ?? .Null
         match value_entries(branches_val) {
             .Some(branches) => {
@@ -1215,11 +1225,14 @@ priv fn validate_rule(
                         .None => Vec.new(),
                     }
                     for j in 0..branch_fields.len() {
-                        assert_rule_field(
-                            value_as_str(branch_fields[j].clone()) ?? "",
-                            fields,
-                            "oneOf",
-                        )?
+                        let fname: str = value_as_str(branch_fields[j].clone()) ?? ""
+                        assert_rule_field(fname, fields, "oneOf")?
+                        if seen.contains(fname.clone()) {
+                            fail Error {
+                                message: "[@umpire/core] oneOf(\"$group\") field \"$fname\" appears in multiple branches",
+                            }
+                        }
+                        seen.push(fname)
                     }
                 }
             },

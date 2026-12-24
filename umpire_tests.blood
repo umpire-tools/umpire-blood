@@ -32,6 +32,51 @@ priv fn empty_values() -> std.OrderedMap<str, std.json.Value> {
     std.OrderedMap.new()
 }
 
+priv fn parse_error(text: str) -> str {
+    try {
+        let _s = parse_schema(text)?
+        ""
+    } catch {
+        Error { message } => message,
+    }
+}
+
+priv fn validate_error(text: str) -> str fails { std.json.Bad } {
+    let v: std.json.Value = std.json.Value.parse(text)?
+    try {
+        validate_schema(v)?
+        ""
+    } catch {
+        Error { message } => message,
+    }
+}
+
+priv fn eval_json(e: Expr, text: str) -> bool fails { Error, std.json.Bad } {
+    let values: std.OrderedMap<str, std.json.Value> = if text == "" {
+        std.OrderedMap.new()
+    } else {
+        json_map(text)?
+    }
+    e.eval(values, empty_values())?
+}
+
+priv fn availability_of(
+    availability: std.OrderedMap<str, FieldAvailability>,
+    field: str,
+) -> FieldAvailability {
+    availability.get_cloned(field) ?? FieldAvailability {
+        enabled: false, satisfied: false, fair: false, required: false,
+        reason: .None, reasons: [], valid: .None, error: .None,
+    }
+}
+
+priv fn rule_error_message(result: Result<Rule, Error>) -> str {
+    match result {
+        .Err(e) => e.message.clone(),
+        .Ok(_) => "",
+    }
+}
+
 priv fn check_fields() -> Vec<FieldEntry> {
     [
         fentry("email", fdef(.String)),
@@ -108,7 +153,7 @@ test "oneOf prev-assisted resolution" {
     ]
     let engine = Engine.new(
         [fentry("bullpenPhone", fdef(.String)), fentry("outfieldSignal", fdef(.String))],
-        [one_of("relay", branches, "")],
+        [one_of("relay", branches, "")?],
         std.OrderedMap.new(),
     )?
     let values = json_map("{\"bullpenPhone\":\"ring\",\"outfieldSignal\":\"wave\"}")?
@@ -251,7 +296,7 @@ test "programmatic rule constructors" {
     let r_b = enabled_when("target", Expr.Eq { field: "seed", value: .Str { value: "b" } }, "no b")
     let e4 = Engine.new(
         [fentry("seed", fdef(.String)), fentry("target", fdef(.String))],
-        [any_of([r_a.clone(), r_b.clone()])],
+        [any_of([r_a.clone(), r_b.clone()])?],
         std.OrderedMap.new(),
     )?
     let a4 = e4.check(json_map("{\"seed\":\"b\"}")?, empty_values(), .None)?
@@ -267,7 +312,7 @@ test "programmatic rule constructors" {
     ]
     let e5 = Engine.new(
         [fentry("seed", fdef(.String)), fentry("target", fdef(.String))],
-        [either_of("route", either_branch)],
+        [either_of("route", either_branch)?],
         std.OrderedMap.new(),
     )?
     let a5 = e5.check(json_map("{\"seed\":\"b\"}")?, empty_values(), .None)?
@@ -318,4 +363,246 @@ test "membership ops cross-check field emptiness" {
         Error { message } => message,
     }
     assert m3.contains("has unknown member \"values\"")
+}
+
+test "missing expression value fails schema validation" {
+    let eq_missing = "{\"version\":1,\"fields\":{\"gate\":{}},\"rules\":[{\"type\":\"enabledWhen\",\"field\":\"gate\",\"when\":{\"op\":\"eq\",\"field\":\"gate\"}}]}"
+    let neq_missing = "{\"version\":1,\"fields\":{\"gate\":{}},\"rules\":[{\"type\":\"enabledWhen\",\"field\":\"gate\",\"when\":{\"op\":\"neq\",\"field\":\"gate\"}}]}"
+    let cond_eq_missing = "{\"version\":1,\"conditions\":{\"band\":{\"type\":\"string\"}},\"fields\":{\"gate\":{}},\"rules\":[{\"type\":\"enabledWhen\",\"field\":\"gate\",\"when\":{\"op\":\"condEq\",\"condition\":\"band\"}}]}"
+    assert validate_error(eq_missing)?.contains("value")
+    assert validate_error(neq_missing)?.contains("value")
+    assert validate_error(cond_eq_missing)?.contains("value")
+    assert parse_error(eq_missing).contains("value")
+    assert parse_error(neq_missing).contains("value")
+    assert parse_error(cond_eq_missing).contains("value")
+
+    let eq_null = "{\"version\":1,\"fields\":{\"gate\":{}},\"rules\":[{\"type\":\"enabledWhen\",\"field\":\"gate\",\"when\":{\"op\":\"eq\",\"field\":\"gate\",\"value\":null}}]}"
+    let neq_null = "{\"version\":1,\"fields\":{\"gate\":{}},\"rules\":[{\"type\":\"enabledWhen\",\"field\":\"gate\",\"when\":{\"op\":\"neq\",\"field\":\"gate\",\"value\":null}}]}"
+    let cond_eq_null = "{\"version\":1,\"conditions\":{\"band\":{\"type\":\"string\"}},\"fields\":{\"gate\":{}},\"rules\":[{\"type\":\"enabledWhen\",\"field\":\"gate\",\"when\":{\"op\":\"condEq\",\"condition\":\"band\",\"value\":null}}]}"
+    assert validate_error(eq_null)? == ""
+    assert validate_error(neq_null)? == ""
+    assert validate_error(cond_eq_null)? == ""
+    assert parse_schema(eq_null)?.rules.len() == 1
+    assert parse_schema(neq_null)?.rules.len() == 1
+    assert parse_schema(cond_eq_null)?.rules.len() == 1
+}
+
+test "absent runtime field is distinct from explicit null" {
+    let only_null: Vec<std.json.Value> = [.Null]
+    let eq_null = Expr.Eq { field: "v", value: .Null }
+    assert !eval_json(eq_null, "")?
+    assert eval_json(eq_null, "{\"v\":null}")?
+    let neq_null = Expr.Neq { field: "v", value: .Null }
+    assert eval_json(neq_null, "")?
+    assert !eval_json(neq_null, "{\"v\":null}")?
+    let in_null = Expr.In { field: "v", values: only_null }
+    assert !eval_json(in_null, "")?
+    assert eval_json(in_null, "{\"v\":null}")?
+    let not_in_null = Expr.NotIn { field: "v", values: [.Null] }
+    assert eval_json(not_in_null, "")?
+    assert !eval_json(not_in_null, "{\"v\":null}")?
+    let present = Expr.Present { field: "v" }
+    assert !eval_json(present, "")?
+    assert !eval_json(present, "{\"v\":null}")?
+    let absent = Expr.Absent { field: "v" }
+    assert eval_json(absent, "")?
+    assert eval_json(absent, "{\"v\":null}")?
+    let conds: std.OrderedMap<str, std.json.Value> = json_map("{\"c\":[null]}")?
+    let field_in_cond = Expr.FieldInCond { field: "v", condition: "c" }
+    assert !field_in_cond.eval(empty_values(), conds)?
+    assert field_in_cond.eval(json_map("{\"v\":null}")?, conds)?
+}
+
+test "deeply nested anyOf validates and evaluates" {
+    let rule_json: str = "{\"type\":\"enabledWhen\",\"field\":\"gate\",\"when\":{\"op\":\"present\",\"field\":\"gate\"}}"
+    for _ in 0..25 {
+        rule_json = "{\"type\":\"anyOf\",\"rules\":[${rule_json}]}"
+    }
+    let text: str = "{\"version\":1,\"fields\":{\"gate\":{}},\"rules\":[${rule_json}]}"
+    let schema = parse_schema(text)?
+    let engine = Engine.from_schema(schema)?
+    let availability = engine.check(json_map("{\"gate\":\"ready\"}")?, empty_values(), .None)?
+    assert availability_of(availability, "gate").enabled
+}
+
+test "dependency graph dedup distinguishes colon field names" {
+    let message = try {
+        let _engine = Engine.new(
+            [
+                fentry("a:b", fdef(.String)),
+                fentry("c", fdef(.String)),
+                fentry("a", fdef(.String)),
+                fentry("b:c", fdef(.String)),
+            ],
+            [
+                requires_dependency("c", "a:b", ""),
+                requires_dependency("b:c", "a", ""),
+                requires_dependency("a", "b:c", ""),
+            ],
+            std.OrderedMap.new(),
+        )?
+        ""
+    } catch {
+        Error { message } => message,
+    }
+    assert message.contains("Cycle detected")
+}
+
+test "duplicate-key object equality is symmetric" {
+    let a = std.json.Value.parse("{\"a\":1,\"a\":1}")?
+    let b = std.json.Value.parse("{\"a\":1,\"a\":2}")?
+    assert json_eq(a, b) == json_eq(b, a)
+    assert !json_eq(a, b)
+    let c = std.json.Value.parse("{\"a\":1,\"a\":2}")?
+    let d = std.json.Value.parse("{\"a\":2}")?
+    assert json_eq(c, d)
+    assert json_eq(d, c)
+}
+
+test "check length ops measure UTF-8 bytes" {
+    let e_acute: std.json.Value = .Str { value: "é" }
+    let emoji: std.json.Value = .Str { value: "😀" }
+    assert CheckOp.validate(min_length(2.0), e_acute)
+    assert !CheckOp.validate(min_length(3.0), e_acute)
+    assert CheckOp.validate(max_length(2.0), e_acute)
+    assert !CheckOp.validate(max_length(1.0), e_acute)
+    assert CheckOp.validate(min_length(4.0), emoji)
+    assert !CheckOp.validate(min_length(5.0), emoji)
+    assert CheckOp.validate(max_length(4.0), emoji)
+    assert !CheckOp.validate(max_length(3.0), emoji)
+}
+
+test "configured empty validator error is preserved" {
+    let validators: std.OrderedMap<str, ValidatorEntry> = std.OrderedMap.new()
+    validators.insert("email", ValidatorEntry { op: email(), error: .Some("") })
+    let engine = Engine.new(check_fields(), [], validators)?
+    let availability = engine.check(json_map("{\"email\":\"not-an-email\"}")?, empty_values(), .None)?
+    let status = availability_of(availability, "email")
+    assert status.valid == .Some(false)
+    assert status.error == .Some("")
+    let value: std.json.Value = FieldAvailability.to_value(status)
+    assert value_get(value, "error") == .Some(.Str { value: "" })
+}
+
+test "play recommends fouls on fair-only transition" {
+    let engine = Engine.new(
+        check_fields(),
+        [fair_when("discount", Expr.Eq { field: "plan", value: .Str { value: "pro" } }, "Pro only")],
+        std.OrderedMap.new(),
+    )?
+    let before = engine.check(json_map("{\"plan\":\"pro\",\"discount\":10}")?, empty_values(), .None)?
+    let after = engine.check(json_map("{\"plan\":\"basic\",\"discount\":10}")?, empty_values(), .None)?
+    let fouls = engine.play(before, after, json_map("{\"plan\":\"basic\",\"discount\":10}")?)
+    assert fouls.len() == 1
+    assert fouls[0].field == "discount"
+    assert fouls[0].reason == "Pro only"
+    assert json_eq(fouls[0].suggested_value, .Null)
+}
+
+test "play suppresses foul when current value equals default" {
+    let fields: Vec<FieldEntry> = [
+        fentry("mode", fdef(.String)),
+        fentry("plan", FieldDef {
+            required: false,
+            default: .Some(.Str { value: "basic" }),
+            is_empty: .String,
+            required_present: false,
+            is_empty_present: true,
+        }),
+    ]
+    let engine = Engine.new(
+        fields,
+        [enabled_when("plan", Expr.Eq { field: "mode", value: .Str { value: "on" } }, "Mode on only")],
+        std.OrderedMap.new(),
+    )?
+    let before = engine.check(json_map("{\"mode\":\"on\",\"plan\":\"basic\"}")?, empty_values(), .None)?
+    let after = engine.check(json_map("{\"mode\":\"off\",\"plan\":\"basic\"}")?, empty_values(), .None)?
+    let suppressed = engine.play(before.clone(), after.clone(), json_map("{\"mode\":\"off\",\"plan\":\"basic\"}")?)
+    assert suppressed.len() == 0
+    let fouls = engine.play(before, after, json_map("{\"mode\":\"off\",\"plan\":\"pro\"}")?)
+    assert fouls.len() == 1
+    assert fouls[0].field == "plan"
+    assert json_eq(fouls[0].suggested_value, .Str { value: "basic" })
+}
+
+test "init honors explicit null overrides and ignores unknown overrides" {
+    let engine = Engine.new(check_fields(), [], std.OrderedMap.new())?
+    let null_override = engine.init(json_map("{\"plan\":null}")?)
+    assert null_override.get_cloned("plan") == .Some(.Null)
+    let with_unknown = engine.init(json_map("{\"ghost\":\"boo\",\"email\":\"a@b.com\"}")?)
+    assert !with_unknown.contains("ghost")
+    assert with_unknown.get_cloned("email") == .Some(.Str { value: "a@b.com" })
+    assert with_unknown.get_cloned("plan") == .Some(.Str { value: "basic" })
+}
+
+test "oneOf branch named empty string enforces exclusion" {
+    let branches: Vec<Branch> = [
+        Branch { name: "", fields: ["a"] },
+        Branch { name: "signal", fields: ["b"] },
+    ]
+    let engine = Engine.new(
+        [fentry("a", fdef(.String)), fentry("b", fdef(.String))],
+        [one_of("relay", branches, "")?],
+        std.OrderedMap.new(),
+    )?
+    let availability = engine.check(json_map("{\"a\":\"x\",\"b\":\"y\"}")?, empty_values(), .None)?
+    assert availability_of(availability, "a").enabled
+    let b_status = availability_of(availability, "b")
+    assert !b_status.enabled
+    assert b_status.reason == .Some("conflicts with  strategy")
+}
+
+test "validate_schema rejects duplicate oneOf branch fields" {
+    let schema_json = "{\"version\":1,\"fields\":{\"a\":{},\"b\":{}},\"rules\":[{\"type\":\"oneOf\",\"group\":\"relay\",\"branches\":{\"first\":[\"a\"],\"second\":[\"a\",\"b\"]}}]}"
+    assert validate_error(schema_json)?.contains("appears in multiple branches")
+    assert parse_error(schema_json).contains("appears in multiple branches")
+}
+
+test "programmatic composite constructors return errors" {
+    let dup_one = try one_of(
+        "relay",
+        [
+            Branch { name: "first", fields: ["a"] },
+            Branch { name: "second", fields: ["a", "b"] },
+        ],
+        "",
+    )
+    assert rule_error_message(dup_one).contains("appears in multiple branches")
+
+    let empty_rules: Vec<Rule> = []
+    let no_any = try any_of(empty_rules)
+    assert rule_error_message(no_any).contains("requires at least one rule")
+
+    let r_a = enabled_when("target", Expr.Eq { field: "seed", value: .Str { value: "a" } }, "no a")
+    let r_fair = fair_when("target", Expr.Eq { field: "seed", value: .Str { value: "a" } }, "no a")
+    let mixed_any = try any_of([r_a.clone(), r_fair.clone()])
+    assert rule_error_message(mixed_any).contains("cannot mix")
+
+    let dup_targets_any = try any_of([
+        disables_field("source", ["a", "a"], ""),
+        disables_field("source", ["a", "b"], ""),
+    ])
+    assert rule_error_message(dup_targets_any).contains("same fields")
+
+    let empty_branches: Vec<NamedRuleBranch> = []
+    let no_either = try either_of("route", empty_branches)
+    assert rule_error_message(no_either).contains("at least one branch")
+
+    let empty_branch_rules: Vec<NamedRuleBranch> = [
+        NamedRuleBranch { name: "empty", rules: [] },
+    ]
+    let empty_either_branch = try either_of("route", empty_branch_rules)
+    assert rule_error_message(empty_either_branch).contains("must not be empty")
+
+    let mixed_either = try either_of("route", [
+        NamedRuleBranch { name: "on", rules: [r_a.clone()] },
+        NamedRuleBranch { name: "fair", rules: [r_fair.clone()] },
+    ])
+    assert rule_error_message(mixed_either).contains("cannot mix")
+
+    let dup_targets_either = try either_of("route", [
+        NamedRuleBranch { name: "one", rules: [disables_field("source", ["a", "a"], "")] },
+        NamedRuleBranch { name: "two", rules: [disables_field("source", ["a", "b"], "")] },
+    ])
+    assert rule_error_message(dup_targets_either).contains("same fields")
 }
