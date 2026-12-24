@@ -1,0 +1,42 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Ensure Clang
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+          fi
+          clang --version
+
+      - name: Install Blood
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.21
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Blood
+        run: blood --version
+
+      # Fetches the vendored conformance fixtures pinned by UMPIRE_SPEC_SHA256
+      # in the Makefile, so a silent edit to the fixtures fails here instead of
+      # in a consumer.
+      - name: Sync spec fixtures
+        run: make spec-sync
+
+      - name: Test
+        run: make test
+
+      - name: Check
+        run: make check
