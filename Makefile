@@ -20,9 +20,12 @@ test: spec/.synced-at-version
 check:
 	blood check && blood lint
 
-.PHONY: release
+.PHONY: release patch minor major
 release:
-	./scripts/release.sh $(VERSION)
+	./scripts/release.sh $(filter patch minor major,$(MAKECMDGOALS)) $(VERSION)
+
+# Bump kinds are goals, not args, so forward them: `make release minor`.
+patch minor major: release
 
 .PHONY: spec-sync
 spec-sync: spec/.synced-at-version
