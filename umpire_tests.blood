@@ -663,6 +663,10 @@ test "programmatic composite constructors return errors" {
 }
 
 test "overflowing JSON numbers keep Go parse semantics" {
+    let parsed = std.json.Value.parse("1e309")?
+    let as_num: f64 = value_as_f64(parsed) ?? 0.0
+    assert std.f64.is_infinite(as_num)
+    assert as_num > 0.0
     let bound: f64 = parse_f64_opt("1e300") ?? 0.0
     assert eval_json(Expr.Gt { field: "v", value: bound }, "{\"v\":1e309}")?
 }
@@ -715,19 +719,23 @@ test "random entropy failure surfaces through schema, engine, and evaluate" {
 }
 
 test "schema and engine keep declaration order" {
-    let schema_json = "{\"version\":1,\"conditions\":{\"zone\":{\"type\":\"string\"},\"band\":{\"type\":\"number\"}},\"fields\":{\"zeta\":{},\"alpha\":{},\"mid\":{}},\"rules\":[],\"validators\":{\"mid\":{\"op\":\"email\"},\"zeta\":{\"op\":\"url\"}}}"
+    let schema_json = "{\"version\":1,\"conditions\":{\"zone\":{\"type\":\"string\"},\"band\":{\"type\":\"number\"},\"c1\":{\"type\":\"boolean\"},\"c2\":{\"type\":\"string\"},\"c3\":{\"type\":\"number\"},\"c4\":{\"type\":\"string[]\"}},\"fields\":{\"zeta\":{},\"alpha\":{},\"beta\":{},\"gamma\":{},\"delta\":{},\"mid\":{}},\"rules\":[],\"validators\":{\"mid\":{\"op\":\"email\"},\"zeta\":{\"op\":\"url\"},\"alpha\":{\"op\":\"integer\"},\"beta\":{\"op\":\"matches\",\"pattern\":\"^a$\"},\"gamma\":{\"op\":\"email\"},\"delta\":{\"op\":\"url\"}}}"
     provide { std.sys.Random.Fixed } {
         let schema = parse_schema(schema_json)?
-        let first: str = Schema.to_value(schema.clone()).encode()
-        assert first.contains("\"conditions\":{\"zone\":{\"type\":\"string\"},\"band\":{\"type\":\"number\"}}")
-        assert first.contains("\"fields\":{\"zeta\":{},\"alpha\":{},\"mid\":{}}")
-        assert first.contains("\"validators\":{\"mid\":{\"op\":\"email\"},\"zeta\":{\"op\":\"url\"}}")
-        assert Schema.to_value(schema.clone()).encode() == first
+        let first: str = Schema.to_value(schema).encode()
+        assert first.contains("\"conditions\":{\"zone\":{\"type\":\"string\"},\"band\":{\"type\":\"number\"},\"c1\":{\"type\":\"boolean\"},\"c2\":{\"type\":\"string\"},\"c3\":{\"type\":\"number\"},\"c4\":{\"type\":\"string[]\"}}")
+        assert first.contains("\"fields\":{\"zeta\":{},\"alpha\":{},\"beta\":{},\"gamma\":{},\"delta\":{},\"mid\":{}}")
+        assert first.contains("\"validators\":{\"mid\":{\"op\":\"email\"},\"zeta\":{\"op\":\"url\"},\"alpha\":{\"op\":\"integer\"},\"beta\":{\"op\":\"matches\",\"pattern\":\"^a$\"},\"gamma\":{\"op\":\"email\"},\"delta\":{\"op\":\"url\"}}")
+        assert Schema.to_value(schema).encode() == first
         let engine = Engine.from_schema(schema)?
         let values = engine.init(empty_values())
         let keys = values.keys()
+        assert keys.len() == 6
         assert keys[0] == "zeta"
         assert keys[1] == "alpha"
-        assert keys[2] == "mid"
+        assert keys[2] == "beta"
+        assert keys[3] == "gamma"
+        assert keys[4] == "delta"
+        assert keys[5] == "mid"
     }
 }

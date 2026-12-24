@@ -13,6 +13,11 @@ pub struct ValidatorEntry {
 }
 
 /// A hydrated Umpire JSON schema.
+///
+/// Fields, validators, and conditions use `std.SecureMap` for untrusted-key
+/// safety. Insertion order is preserved, but `SecureMap.remove` moves the last
+/// key into the gap; avoid removing from these maps when post-deletion order
+/// matters for serialization or engine construction.
 pub struct Schema {
     pub fields: std.SecureMap<str, FieldDef>
     pub rules: Vec<Rule>

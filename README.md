@@ -78,6 +78,9 @@ Semantic notes:
   field, condition, and validator keys cannot drive hash-flooding. Building a
   schema or engine, and seeding a new `SecureMap`, need `std.sys.Random`
   (`provide { std.sys.Host }` in an app, `std.sys.Random.Fixed` in tests).
+  Insertion order is preserved, but `SecureMap.remove` moves the last key into
+  the gap; avoid removing from a hydrated `Schema` map when declaration order
+  matters.
 - `prev` assists `oneOf` branch resolution (newly-satisfied branch wins over the
   ambiguous first-satisfied fallback), matching the TS core.
 - Satisfaction is computed from the values you pass — defaults are **not**
