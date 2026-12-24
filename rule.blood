@@ -1,14 +1,14 @@
 namespace umpire
 
 /// A rule's constraint phase.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, std.Show)
 pub enum Constraint {
     Enabled
     Fair
 }
 
 /// Which JSON shape a `requires` rule was written in.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, std.Show)
 pub enum RequiresForm {
     Dependency
     Dependencies
@@ -354,14 +354,6 @@ priv fn push_reason(mut entries: Vec<(str, std.json.Value)>, reason: Option<str>
     }
 }
 
-pub fn str_list(items: Vec<str>) -> std.json.Value {
-    let out: Vec<std.json.Value> = Vec.with_capacity(items.len())
-    for i in 0..items.len() {
-        out.push(.Str { value: items[i].clone() })
-    }
-    make_list(out)
-}
-
 // Programmatic constructors ------------------------------------------------
 
 priv fn opt_reason(reason: str) -> Option<str> {
@@ -573,11 +565,11 @@ priv fn resolve_check_reason(reason: Option<str>, op: CheckOp) -> str {
 priv fn evaluate_rule(
     rule: Rule,
     field: str,
-    fields: std.OrderedMap<str, FieldDef>,
-    values: std.OrderedMap<str, std.json.Value>,
-    conditions: std.OrderedMap<str, std.json.Value>,
-    prev: Option<std.OrderedMap<str, std.json.Value>>,
-    availability: std.OrderedMap<str, FieldAvailability>,
+    fields: std.SecureMap<str, FieldDef>,
+    values: std.SecureMap<str, std.json.Value>,
+    conditions: std.SecureMap<str, std.json.Value>,
+    prev: Option<std.SecureMap<str, std.json.Value>>,
+    availability: std.SecureMap<str, FieldAvailability>,
 ) -> RuleEvaluation fails { Error } {
     match rule {
         .Requires { deps, reason, .. } => eval_requires(
@@ -675,10 +667,10 @@ priv fn evaluate_rule(
 priv fn eval_requires(
     deps: Vec<RequiresDep>,
     reason: Option<str>,
-    fields: std.OrderedMap<str, FieldDef>,
-    values: std.OrderedMap<str, std.json.Value>,
-    conditions: std.OrderedMap<str, std.json.Value>,
-    availability: std.OrderedMap<str, FieldAvailability>,
+    fields: std.SecureMap<str, FieldDef>,
+    values: std.SecureMap<str, std.json.Value>,
+    conditions: std.SecureMap<str, std.json.Value>,
+    availability: std.SecureMap<str, FieldAvailability>,
 ) -> RuleEvaluation fails { Error } {
     let first_reason: str = ""
     let reasons: Vec<str> = Vec.new()
@@ -729,9 +721,9 @@ priv fn eval_one_of_field(
     branches: Vec<NamedFields>,
     rule_reason: Option<str>,
     field: str,
-    fields: std.OrderedMap<str, FieldDef>,
-    values: std.OrderedMap<str, std.json.Value>,
-    prev: Option<std.OrderedMap<str, std.json.Value>>,
+    fields: std.SecureMap<str, FieldDef>,
+    values: std.SecureMap<str, std.json.Value>,
+    prev: Option<std.SecureMap<str, std.json.Value>>,
 ) -> RuleEvaluation {
     let satisfied_branches: Vec<str> = Vec.new()
     for i in 0..branches.len() {
@@ -904,11 +896,11 @@ priv fn eval_any_of(
     inner: Vec<Rule>,
     cons: Constraint,
     field: str,
-    fields: std.OrderedMap<str, FieldDef>,
-    values: std.OrderedMap<str, std.json.Value>,
-    conditions: std.OrderedMap<str, std.json.Value>,
-    prev: Option<std.OrderedMap<str, std.json.Value>>,
-    availability: std.OrderedMap<str, FieldAvailability>,
+    fields: std.SecureMap<str, FieldDef>,
+    values: std.SecureMap<str, std.json.Value>,
+    conditions: std.SecureMap<str, std.json.Value>,
+    prev: Option<std.SecureMap<str, std.json.Value>>,
+    availability: std.SecureMap<str, FieldAvailability>,
 ) -> RuleEvaluation fails { Error } {
     let passed = false
     let reasons: Vec<str> = Vec.new()
@@ -934,11 +926,11 @@ priv fn eval_either_of(
     branches: Vec<NamedRuleBranch>,
     cons: Constraint,
     field: str,
-    fields: std.OrderedMap<str, FieldDef>,
-    values: std.OrderedMap<str, std.json.Value>,
-    conditions: std.OrderedMap<str, std.json.Value>,
-    prev: Option<std.OrderedMap<str, std.json.Value>>,
-    availability: std.OrderedMap<str, FieldAvailability>,
+    fields: std.SecureMap<str, FieldDef>,
+    values: std.SecureMap<str, std.json.Value>,
+    conditions: std.SecureMap<str, std.json.Value>,
+    prev: Option<std.SecureMap<str, std.json.Value>>,
+    availability: std.SecureMap<str, FieldAvailability>,
 ) -> RuleEvaluation fails { Error } {
     let branch_results: Vec<RuleEvaluation> = Vec.new()
     for i in 0..branches.len() {

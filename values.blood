@@ -8,54 +8,26 @@ pub fn parse_f64_opt(text: str) -> Option<f64> {
     }
 }
 
-/// Extracts the number value of a JSON value, or `None` when it is not numeric.
-pub fn value_as_f64(v: std.json.Value) -> Option<f64> {
-    match v {
-        .Number { value } => parse_f64_opt(value.text),
-        _ => .None,
+/// Builds a fresh random SipHash key for schema and runtime maps.
+priv fn new_map_key() -> std.crypto.SipKey needs { std.sys.Random } fails { Error } {
+    match (try std.crypto.SipKey.random()) {
+        .Ok(key) => key,
+        .Err(std.os.Errno { .. }) => fail Error {
+            message: "unable to seed a secure map key from the random source",
+        },
     }
 }
 
-/// Extracts a string value, or `None` for other JSON kinds.
-pub fn value_as_str(v: std.json.Value) -> Option<str> {
-    match v {
-        .Str { value } => .Some(value.clone()),
-        _ => .None,
-    }
-}
-
-/// Extracts a boolean value, or `None` for other JSON kinds.
-pub fn value_as_bool(v: std.json.Value) -> Option<bool> {
-    match v {
-        .Bool { value } => .Some(value),
-        _ => .None,
-    }
-}
-
-/// Extracts the exact number text, or `None` for non-numbers.
-pub fn value_number_text(v: std.json.Value) -> Option<str> {
-    match v {
-        .Number { value } => .Some(value.text.clone()),
-        _ => .None,
-    }
+/// Creates an empty secure map with a fresh random SipHash key.
+priv fn new_secure_map<K, V>() -> std.SecureMap<K, V> needs { std.sys.Random } fails { Error } {
+    std.SecureMap.with_key(new_map_key()?)
 }
 
 /// Looks up `key` in a JSON object (last key wins), cloning the value.
 pub fn value_get(v: std.json.Value, key: str) -> Option<std.json.Value> {
-    match v {
-        .Object { keys, values } => {
-            let n: u64 = std.num.min<u64>(keys.len(), values.len())
-            let ks: [str] = keys.slice(0, n)
-            let vs: [std.json.Value] = values.slice(0, n)
-            let out: Option<std.json.Value> = .None
-            for i in 0..n {
-                if ks[i] == key {
-                    out = .Some(vs[i].clone())
-                }
-            }
-            out
-        },
-        _ => .None,
+    match std.json.Value.get_view(v, key) {
+        .Some(x) => .Some(x.to_owned()),
+        .None => .None,
     }
 }
 
@@ -63,7 +35,7 @@ pub fn value_get(v: std.json.Value, key: str) -> Option<std.json.Value> {
 pub fn value_entries(v: std.json.Value) -> Option<Vec<(str, std.json.Value)>> {
     match v {
         .Object { keys, values } => {
-            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            let n: u64 = std.num.min(keys.len(), values.len())
             let ks: [str] = keys.slice(0, n)
             let vs: [std.json.Value] = values.slice(0, n)
             let out: Vec<(str, std.json.Value)> = Vec.with_capacity(n)
@@ -94,12 +66,12 @@ pub fn value_items(v: std.json.Value) -> Option<Vec<std.json.Value>> {
 
 /// Looks up a runtime field value for presence and emptiness checks, treating
 /// absence as JSON null (as Go's nil does).
-pub fn lookup_value(m: std.OrderedMap<str, std.json.Value>, key: str) -> std.json.Value {
+pub fn lookup_value(m: std.SecureMap<str, std.json.Value>, key: str) -> std.json.Value {
     m.get_cloned(key) ?? .Null
 }
 
 /// Builds a JSON object from ordered members.
-pub fn make_object(entries: Vec<(str, std.json.Value)>) -> std.json.Value {
+priv fn make_object(entries: Vec<(str, std.json.Value)>) -> std.json.Value {
     let b = std.json.object()
     for i in 0..entries.len() {
         let e = entries[i].clone()
@@ -109,12 +81,21 @@ pub fn make_object(entries: Vec<(str, std.json.Value)>) -> std.json.Value {
 }
 
 /// Builds a JSON array from ordered items.
-pub fn make_list(items: Vec<std.json.Value>) -> std.json.Value {
+priv fn make_list(items: Vec<std.json.Value>) -> std.json.Value {
     let out: buf<std.json.Value> = std.buf.new()
     for i in 0..items.len() {
         out.push(items[i].clone())
     }
     .List { items: out }
+}
+
+/// Builds a JSON array from strings.
+priv fn str_list(items: Vec<str>) -> std.json.Value {
+    let out: Vec<std.json.Value> = Vec.with_capacity(items.len())
+    for i in 0..items.len() {
+        out.push(.Str { value: items[i].clone() })
+    }
+    make_list(out)
 }
 
 /// Formats a number the way Go's `strconv.FormatFloat(v, 'f', -1, 64)` does for common values.
@@ -125,7 +106,7 @@ pub fn format_json_number(v: f64) -> str {
         s.push_i64(i)
         s
     } else {
-        std.text.show<f64>(v)
+        std.text.show(v)
     }
 }
 
@@ -178,20 +159,18 @@ priv fn normalized_object_entries(
     keys: buf<str>,
     values: buf<std.json.Value>,
 ) -> Vec<(str, std.json.Value)> {
-    let n: u64 = std.num.min<u64>(keys.len(), values.len())
+    let n: u64 = std.num.min(keys.len(), values.len())
     let ks: [str] = keys.slice(0, n)
     let vs: [std.json.Value] = values.slice(0, n)
     let out: Vec<(str, std.json.Value)> = Vec.new()
     let seen: Vec<str> = Vec.new()
-    let i: u64 = 0
-    while i < n {
+    for i in 0..n {
         let idx: u64 = n - 1 - i
         let key: str = ks[idx].clone()
         if !seen.contains(key.clone()) {
             seen.push(key.clone())
             out.push((key, vs[idx].clone()))
         }
-        i += 1
     }
     out
 }
@@ -271,14 +250,6 @@ pub fn is_json_primitive(v: std.json.Value) -> bool {
     }
 }
 
-/// Whether a value is a JSON number (booleans are not numbers).
-pub fn is_number(v: std.json.Value) -> bool {
-    match v {
-        .Number { .. } => true,
-        _ => false,
-    }
-}
-
 /// Whether a value counts as empty under a field's emptiness strategy.
 pub fn is_empty(strategy: EmptyStrategy, v: std.json.Value) -> bool {
     match strategy {
@@ -302,7 +273,7 @@ pub fn is_empty(strategy: EmptyStrategy, v: std.json.Value) -> bool {
             _ => true,
         },
         .Object => match v {
-            .Object { keys, values } => std.num.min<u64>(keys.len(), values.len()) == 0,
+            .Object { keys, values } => std.num.min(keys.len(), values.len()) == 0,
             _ => true,
         },
         .Present => match v {

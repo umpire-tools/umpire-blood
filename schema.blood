@@ -14,10 +14,10 @@ pub struct ValidatorEntry {
 
 /// A hydrated Umpire JSON schema.
 pub struct Schema {
-    pub fields: std.OrderedMap<str, FieldDef>
+    pub fields: std.SecureMap<str, FieldDef>
     pub rules: Vec<Rule>
-    pub validators: std.OrderedMap<str, ValidatorEntry>
-    pub conditions: std.OrderedMap<str, ConditionDef>
+    pub validators: std.SecureMap<str, ValidatorEntry>
+    pub conditions: std.SecureMap<str, ConditionDef>
     pub excluded: Vec<std.json.Value>
     pub warnings: Vec<str>
     pub has_conditions: bool

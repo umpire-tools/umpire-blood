@@ -63,8 +63,8 @@ priv fn unique_check_field(exprs: Vec<Expr>) -> Option<str> {
 /// Evaluates an expression against runtime values and conditions.
 pub fn Expr.eval(
     e: Expr,
-    values: std.OrderedMap<str, std.json.Value>,
-    conditions: std.OrderedMap<str, std.json.Value>,
+    values: std.SecureMap<str, std.json.Value>,
+    conditions: std.SecureMap<str, std.json.Value>,
 ) -> bool fails { Error } {
     match e {
         .Eq { field, value } => match values.get_view(field) {
@@ -75,19 +75,19 @@ pub fn Expr.eval(
             .Some(actual) => !json_eq(actual, value),
             .None => true,
         },
-        .Gt { field, value } => match value_as_f64(lookup_value(values, field)) {
+        .Gt { field, value } => match std.json.Value.as_f64(lookup_value(values, field)) {
             .Some(n) => n > value,
             .None => false,
         },
-        .Gte { field, value } => match value_as_f64(lookup_value(values, field)) {
+        .Gte { field, value } => match std.json.Value.as_f64(lookup_value(values, field)) {
             .Some(n) => n >= value,
             .None => false,
         },
-        .Lt { field, value } => match value_as_f64(lookup_value(values, field)) {
+        .Lt { field, value } => match std.json.Value.as_f64(lookup_value(values, field)) {
             .Some(n) => n < value,
             .None => false,
         },
-        .Lte { field, value } => match value_as_f64(lookup_value(values, field)) {
+        .Lte { field, value } => match std.json.Value.as_f64(lookup_value(values, field)) {
             .Some(n) => n <= value,
             .None => false,
         },
@@ -168,7 +168,7 @@ pub fn Expr.eval(
 }
 
 priv fn condition_value(
-    conditions: std.OrderedMap<str, std.json.Value>,
+    conditions: std.SecureMap<str, std.json.Value>,
     name: str,
 ) -> std.json.Value fails { Error } {
     if !conditions.contains(name) {

@@ -1,16 +1,16 @@
 namespace umpire
 
-pub struct PositiveReport {
-    pub fixtures: u64,
-    pub cases: u64,
-    pub roundtrips: u64,
-    pub problems: Vec<str>,
+priv struct PositiveReport {
+    priv fixtures: u64,
+    priv cases: u64,
+    priv roundtrips: u64,
+    priv problems: Vec<str>,
 }
 
-pub struct FailureReport {
-    pub fixtures: u64,
-    pub cases: u64,
-    pub problems: Vec<str>,
+priv struct FailureReport {
+    priv fixtures: u64,
+    priv cases: u64,
+    priv problems: Vec<str>,
 }
 
 priv fn resolve_conformance_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { Error, std.sys.IoError } {
@@ -48,8 +48,13 @@ priv fn read_json_file(
     }
 }
 
-priv fn map_from_value(v: std.json.Value) -> std.OrderedMap<str, std.json.Value> fails { Error } {
-    let m: std.OrderedMap<str, std.json.Value> = std.OrderedMap.new()
+priv fn fixture_key() -> std.crypto.SipKey {
+    let bytes: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    std.crypto.SipKey.from_bytes(bytes)
+}
+
+priv fn map_from_value(v: std.json.Value) -> std.SecureMap<str, std.json.Value> fails { Error } {
+    let m: std.SecureMap<str, std.json.Value> = std.SecureMap.with_key(fixture_key())
     match value_entries(v) {
         .Some(entries) => {
             for i in 0..entries.len() {
@@ -61,18 +66,18 @@ priv fn map_from_value(v: std.json.Value) -> std.OrderedMap<str, std.json.Value>
     m
 }
 
-priv fn case_map(case_obj: std.json.Value, key: str) -> std.OrderedMap<str, std.json.Value> fails { Error } {
+priv fn case_map(case_obj: std.json.Value, key: str) -> std.SecureMap<str, std.json.Value> fails { Error } {
     match value_get(case_obj, key) {
         .Some(v) => map_from_value(v)?,
-        .None => std.OrderedMap.new(),
+        .None => std.SecureMap.with_key(fixture_key()),
     }
 }
 
-priv fn case_prev(case_obj: std.json.Value) -> Option<std.OrderedMap<str, std.json.Value>> {
+priv fn case_prev(case_obj: std.json.Value) -> Option<std.SecureMap<str, std.json.Value>> {
     match value_get(case_obj, "prev") {
         .Some(v) => match value_entries(v) {
             .Some(entries) => {
-                let m: std.OrderedMap<str, std.json.Value> = std.OrderedMap.new()
+                let m: std.SecureMap<str, std.json.Value> = std.SecureMap.with_key(fixture_key())
                 for i in 0..entries.len() {
                     m.insert(entries[i].0.clone(), entries[i].1.clone())
                 }
@@ -86,14 +91,14 @@ priv fn case_prev(case_obj: std.json.Value) -> Option<std.OrderedMap<str, std.js
 
 priv fn str_field(v: std.json.Value, key: str) -> str {
     match value_get(v, key) {
-        .Some(x) => value_as_str(x) ?? "",
+        .Some(x) => std.json.Value.as_str(x) ?? "",
         .None => "",
     }
 }
 
 priv fn fixture_version_ok(fixture: std.json.Value) -> bool {
     match value_get(fixture, "fixtureVersion") {
-        .Some(v) => match value_as_f64(v) {
+        .Some(v) => match std.json.Value.as_f64(v) {
             .Some(n) => n == 1.0,
             .None => false,
         },
@@ -103,7 +108,7 @@ priv fn fixture_version_ok(fixture: std.json.Value) -> bool {
 
 priv fn run_positive_fixtures(
     dir: str,
-) -> PositiveReport needs { std.sys.Fs } fails { Error, std.sys.IoError, std.Malformed } {
+) -> PositiveReport needs { std.sys.Fs, std.sys.Random } fails { Error, std.sys.IoError, std.Malformed } {
     let index_path: str = std.path.join(dir, "index.json")
     let index: std.json.Value = read_json_file(index_path)?
     let fixtures: Vec<std.json.Value> = match value_items(value_get(index, "fixtures") ?? .Null) {
@@ -158,12 +163,12 @@ priv fn run_positive_fixtures(
         for j in 0..cases.len() {
             let case_obj: std.json.Value = cases[j].clone()
             let case_id: str = str_field(case_obj, "id")
-            let values: std.OrderedMap<str, std.json.Value> = case_map(case_obj, "values")?
-            let conditions: std.OrderedMap<str, std.json.Value> = case_map(case_obj, "conditions")?
-            let prev: Option<std.OrderedMap<str, std.json.Value>> = case_prev(case_obj)
+            let values: std.SecureMap<str, std.json.Value> = case_map(case_obj, "values")?
+            let conditions: std.SecureMap<str, std.json.Value> = case_map(case_obj, "conditions")?
+            let prev: Option<std.SecureMap<str, std.json.Value>> = case_prev(case_obj)
             cases_run += 1
-            let check_res: Result<std.OrderedMap<str, FieldAvailability>, Error> = try engine.check(values, conditions, prev)
-            let availability: std.OrderedMap<str, FieldAvailability> = match check_res {
+            let check_res: Result<std.SecureMap<str, FieldAvailability>, Error> = try engine.check(values, conditions, prev)
+            let availability: std.SecureMap<str, FieldAvailability> = match check_res {
                 .Ok(a) => a,
                 .Err(e) => {
                     problems.push("$fixture_id/$case_id: check failed: ${e.message}")
@@ -216,7 +221,7 @@ priv fn run_positive_fixtures(
 
 priv fn run_failure_fixtures(
     dir: str,
-) -> FailureReport needs { std.sys.Fs } fails { Error, std.sys.IoError, std.Malformed } {
+) -> FailureReport needs { std.sys.Fs, std.sys.Random } fails { Error, std.sys.IoError, std.Malformed } {
     let index_path: str = std.path.join(dir, "index.json")
     let index: std.json.Value = read_json_file(index_path)?
     let failures: Vec<std.json.Value> = match value_items(value_get(index, "failures") ?? .Null) {
@@ -280,9 +285,9 @@ priv fn run_failure_fixtures(
                     continue
                 },
             }
-            let values: std.OrderedMap<str, std.json.Value> = case_map(failure, "values")?
-            let conditions: std.OrderedMap<str, std.json.Value> = case_map(failure, "conditions")?
-            let check_res: Result<std.OrderedMap<str, FieldAvailability>, Error> = try engine.check(values, conditions, .None)
+            let values: std.SecureMap<str, std.json.Value> = case_map(failure, "values")?
+            let conditions: std.SecureMap<str, std.json.Value> = case_map(failure, "conditions")?
+            let check_res: Result<std.SecureMap<str, FieldAvailability>, Error> = try engine.check(values, conditions, .None)
             match check_res {
                 .Ok(_) => problems.push("$label: expected check to fail"),
                 .Err(e) => if !e.message.contains(error_includes) {

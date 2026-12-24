@@ -3,14 +3,26 @@ namespace umpire
 /// Evaluates all rules over the fields in topological order: gate rules first,
 /// fair rules only for still-enabled fields.
 pub fn evaluate(
-    fields: std.OrderedMap<str, FieldDef>,
+    fields: std.SecureMap<str, FieldDef>,
     rules: Vec<Rule>,
     topo_order: Vec<str>,
-    values: std.OrderedMap<str, std.json.Value>,
-    conditions: std.OrderedMap<str, std.json.Value>,
-    prev: Option<std.OrderedMap<str, std.json.Value>>,
-) -> std.OrderedMap<str, FieldAvailability> fails { Error } {
-    let availability: std.OrderedMap<str, FieldAvailability> = std.OrderedMap.new()
+    values: std.SecureMap<str, std.json.Value>,
+    conditions: std.SecureMap<str, std.json.Value>,
+    prev: Option<std.SecureMap<str, std.json.Value>>,
+) -> std.SecureMap<str, FieldAvailability> needs { std.sys.Random } fails { Error } {
+    evaluate_with_key(new_map_key()?, fields, rules, topo_order, values, conditions, prev)?
+}
+
+priv fn evaluate_with_key(
+    key: std.crypto.SipKey,
+    fields: std.SecureMap<str, FieldDef>,
+    rules: Vec<Rule>,
+    topo_order: Vec<str>,
+    values: std.SecureMap<str, std.json.Value>,
+    conditions: std.SecureMap<str, std.json.Value>,
+    prev: Option<std.SecureMap<str, std.json.Value>>,
+) -> std.SecureMap<str, FieldAvailability> fails { Error } {
+    let availability: std.SecureMap<str, FieldAvailability> = std.SecureMap.with_key(key)
 
     for fi in 0..topo_order.len() {
         let field: str = topo_order[fi].clone()
