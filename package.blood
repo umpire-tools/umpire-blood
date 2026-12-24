@@ -1,6 +1,6 @@
 Package {
     name: "umpire"
-    version: "0.0.1"
+    version: "0.0.2"
     toolchain: "0.0.22"
     deps: [Dep { name: "regex", source: .Blood }]
 }
