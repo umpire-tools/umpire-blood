@@ -29,6 +29,9 @@ jobs:
       - name: Verify Blood
         run: blood --version
 
+      - name: Fetch Blood packages
+        run: blood pkg fetch
+
       # Fetches the vendored conformance fixtures pinned by UMPIRE_SPEC_SHA256
       # in the Makefile, so a silent edit to the fixtures fails here instead of
       # in a consumer.
